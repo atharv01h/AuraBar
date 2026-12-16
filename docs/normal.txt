@@ -1,0 +1,5 @@
+lite total_WS_KiB=27744 private_commit_KiB=6772 CPU_pct_one_core=0 processes=1 tree_WS_KiB=27744
+balanced total_WS_KiB=38496 private_commit_KiB=10696 CPU_pct_one_core=0 processes=1 tree_WS_KiB=38496
+premium total_WS_KiB=51648 private_commit_KiB=17776 CPU_pct_one_core=0 processes=1 tree_WS_KiB=51648
+lean total_WS_KiB=38324 private_commit_KiB=10492 CPU_pct_one_core=0 processes=1 tree_WS_KiB=38324
+widgets total_WS_KiB=39340 private_commit_KiB=11588 CPU_pct_one_core=0.312 processes=1 tree_WS_KiB=39340

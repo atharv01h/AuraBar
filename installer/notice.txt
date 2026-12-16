@@ -1,0 +1,10 @@
+AuraBar 2.2.0 preview
+Created by Atharv Hatwar
+
+Less Memory. More Elegance.
+
+AuraBar starts alongside the Windows taskbar. Exit AuraBar from the notification area before upgrading or removing it. Settings are preserved in your local application data.
+
+Replacement is experimental. Use an isolated test desktop for recovery testing. Ctrl+Alt+Shift+R or the Restore Windows taskbar shortcut restores a change made by AuraBar.
+
+This preview is unsigned. Review SECURITY.md and KNOWN_LIMITATIONS.md before use.

@@ -1,0 +1,45 @@
+Test project D:/AuraBar/build
+      Start  1: file_operations
+ 1/20 Test  #1: file_operations ..................   Passed    0.24 sec
+      Start  2: battery
+ 2/20 Test  #2: battery ..........................   Passed    0.03 sec
+      Start  3: search_priority
+ 3/20 Test  #3: search_priority ..................   Passed    0.02 sec
+      Start  4: commands_natural
+ 4/20 Test  #4: commands_natural .................   Passed    0.02 sec
+      Start  5: catalog_ranking
+ 5/20 Test  #5: catalog_ranking ..................   Passed    0.74 sec
+      Start  6: scopes
+ 6/20 Test  #6: scopes ...........................   Passed    0.63 sec
+      Start  7: intent
+ 7/20 Test  #7: intent ...........................   Passed    0.02 sec
+      Start  8: migration
+ 8/20 Test  #8: migration ........................   Passed    0.03 sec
+      Start  9: ranking
+ 9/20 Test  #9: ranking ..........................   Passed    0.02 sec
+      Start 10: calculator
+10/20 Test #10: calculator .......................   Passed    0.02 sec
+      Start 11: commands
+11/20 Test #11: commands .........................   Passed    0.02 sec
+      Start 12: configuration
+12/20 Test #12: configuration ....................   Passed    0.15 sec
+      Start 13: malformed
+13/20 Test #13: malformed ........................   Passed    0.06 sec
+      Start 14: contrast
+14/20 Test #14: contrast .........................   Passed    0.02 sec
+      Start 15: catalog
+15/20 Test #15: catalog ..........................   Passed    1.42 sec
+      Start 16: index
+16/20 Test #16: index ............................   Passed    0.14 sec
+      Start 17: encrypted_shelf
+17/20 Test #17: encrypted_shelf ..................   Passed    0.06 sec
+      Start 18: experience
+18/20 Test #18: experience .......................   Passed    1.04 sec
+      Start 19: desktop
+19/20 Test #19: desktop ..........................   Passed    1.61 sec
+      Start 20: recovery_watch
+20/20 Test #20: recovery_watch ...................   Passed    4.77 sec
+
+100% tests passed, 0 tests failed out of 20
+
+Total Test time (real) =  11.05 sec

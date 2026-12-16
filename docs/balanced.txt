@@ -1,0 +1,24 @@
+startup_to_bar_ms=178.138
+hover_lift=1.016 neighbour=0.071
+idle private_ws_KiB=6768 private_commit_KiB=10768 total_ws_KiB=36680 free_system_KiB=1179820 GDI=57 USER=23
+idle_cpu_one_core_pct=0.000
+cold_open_ms=143.298
+apps=177 catalog_ms=633.742
+six_edits_ms=3.795
+typing_and_index_cpu_ms=78.125
+active_search private_ws_KiB=14596 private_commit_KiB=20048 total_ws_KiB=65460 free_system_KiB=1105280 GDI=106 USER=54
+before_cycles private_ws_KiB=14608 private_commit_KiB=20044 total_ws_KiB=64184 free_system_KiB=1075464 GDI=102 USER=50
+warm_n=25 median_ms=22.771 p95_ms=29.047
+after_cycles private_ws_KiB=15276 private_commit_KiB=20188 total_ws_KiB=66168 free_system_KiB=954120 GDI=102 USER=52
+endpoint_available=1 mic_available=1 brightness_available=1 wifi_read=1 bluetooth_read=1 network_read=1 battery_read=1
+control_center private_ws_KiB=16864 private_commit_KiB=22468 total_ws_KiB=74320 free_system_KiB=830628 GDI=105 USER=52
+passive_island=ok
+studio visible=1 iconic=0 foreground=1
+studio_themes=15 cancel=ok
+edges=4 collapse=ok
+health private_ws_KiB=22780 private_commit_KiB=29300 total_ws_KiB=84976 free_system_KiB=773184 GDI=127 USER=61
+hub_pages=8 closed=ok
+after_tools private_ws_KiB=22836 private_commit_KiB=29296 total_ws_KiB=83260 free_system_KiB=782440 GDI=125 USER=59
+peak_ws_KiB=86908
+gpu_idle dedicated_bytes=0 shared_bytes=0
+system_free_KiB_before=1184764 after=833772

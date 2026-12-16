@@ -1,0 +1,18 @@
+# Build and package outputs
+build/
+dist/
+out/
+.vs/
+
+# User and runtime state
+Data/
+*.bmp
+*.log
+*.user
+*.suo
+*.pdb
+*.ilk
+settings.json
+workspace.dat
+restore.pending
+
