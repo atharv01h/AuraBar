@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.png" alt="AuraBar Logo" width="92"/>
+
 # AuraBar
 
 **A native, ultra-lightweight macOS-inspired desktop companion, Spotlight launcher, Control Center, and productivity dock for Windows 11.**
