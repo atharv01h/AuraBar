@@ -229,14 +229,41 @@ struct Panel
     }
     void paint()
     {
-        Surface d(app.panel, hits);
+        Surface d(app.panel, hits, app.cfg.searchRadius);
         auto c = d.c;
         int w = d.w, ht = d.ht;
-        d.rect(1, 1, w - 2, ht - 2, d.line, app.cfg.searchRadius, 1);
-        d.card(14,11,w-28,50,c.bg,17);
-        d.rect(14, 11, w - 28, 50, c.accent, 17, 1, 95);
+        unsigned fieldBg = blend(c.bg, c.fg, d.mat.darkInk ? 6 : 8);
+        d.card(14, 11, w - 28, 50, fieldBg, 17, false, true);
         d.glyph(18, 17, 40, L"\uE721", 22, c.accent);
         d.button(12, w - 65, 20, 43, 33, L"\uE713", false, true, 17);
+        if (glassShouldUseNoRedirection() && edit)
+        {
+            wstring q = title(edit);
+            if (q.empty())
+            {
+                d.label(65, 17, w - 140, 38,
+                        start ? L"Search from Start" : L"Find applications, files or settings", 18, d.muted);
+            }
+            else
+            {
+                d.label(65, 17, w - 140, 38, q, 18, c.fg, false);
+                if (GetFocus() == edit)
+                {
+                    DWORD selA = 0, selB = 0;
+                    SendMessageW(edit, EM_GETSEL, WPARAM(&selA), LPARAM(&selB));
+                    int upto = std::clamp<int>(int(selB), 0, int(q.size()));
+                    HDC sc = GetDC(app.panel);
+                    HGDIOBJ old = SelectObject(sc, font);
+                    SIZE sz{};
+                    if (upto > 0)
+                        GetTextExtentPoint32W(sc, q.c_str(), upto, &sz);
+                    SelectObject(sc, old);
+                    ReleaseDC(app.panel, sc);
+                    int caretX = 66 + std::min(w - 144, MulDiv(sz.cx, 96, dpi));
+                    d.rect(caretX, 24, 2, 24, c.accent, 1, 0, 235);
+                }
+            }
+        }
                 int x = 18;
         int units[] = {35, 51, 47, 64, 70, 47, 63, 92, 46};
         int total = 515;
@@ -481,7 +508,8 @@ struct Panel
 LRESULT CALLBACK editProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
 {
     auto& p = panel;
-    if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetWindowTextLengthW(h) == 0)
+    if (!glassShouldUseNoRedirection() && (msg == WM_PAINT || msg == WM_PRINTCLIENT) &&
+        GetWindowTextLengthW(h) == 0)
     {
         auto value = DefSubclassProc(h, msg, wp, lp);
         auto dc = msg == WM_PAINT ? GetDC(h) : HDC(wp);
@@ -500,6 +528,11 @@ LRESULT CALLBACK editProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWOR
                 ReleaseDC(h, dc);
         }
         return value;
+    }
+    if (glassShouldUseNoRedirection() &&
+        (msg == WM_CHAR || msg == WM_KEYUP || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == EM_SETSEL))
+    {
+        redraw(app.panel);
     }
     if (msg == WM_KEYDOWN)
     {
@@ -570,9 +603,10 @@ LRESULT CALLBACK panelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_CTLCOLOREDIT: {
         auto dc = HDC(wp);
-        auto c = palette(app.cfg);
-        SetTextColor(dc, rgb(c.fg));
-        SetBkColor(dc, rgb(c.bg));
+        auto mat = resolveGlass(app.cfg, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), bounds(h));
+        unsigned fieldBg = blend(mat.bg, mat.fg, mat.darkInk ? 8 : 7);
+        SetTextColor(dc, rgb(mat.fg));
+        SetBkColor(dc, rgb(fieldBg));
         return LRESULT(p.bg);
     }
     case WM_COMMAND:
@@ -597,6 +631,8 @@ LRESULT CALLBACK panelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONDOWN:
         p.down = p.hits.hit(pt);
+        if (p.edit && pt.x >= p.px(14) && pt.x <= width(client(h)) - p.px(70) && pt.y >= p.px(11) && pt.y <= p.px(61))
+            SetFocus(p.edit);
         return 0;
     case WM_RBUTTONUP:
     case WM_LBUTTONUP: {
@@ -618,6 +654,7 @@ LRESULT CALLBACK panelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
     case WM_DESTROY:
+        layerUnregister(h);
         submit({}, false, false);
         DeleteObject(p.font);
         DeleteObject(p.bg);
@@ -625,6 +662,8 @@ LRESULT CALLBACK panelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         app.panel = nullptr;
         glassReleaseTransient(h);
         return 0;
+    case WM_NCHITTEST:
+        return layerHitTest(h, lp, scale(app.cfg.searchRadius, GetDpiForWindow(h)), GlassShape::Rounded);
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -657,7 +696,10 @@ void showPanel(bool start)
     p.start = start;
     p.filter = start ? Scope::All : Scope(app.cfg.category);
     p.plan.scope = p.filter;
-    HWND h = app.panel = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"AuraPanel",
+    DWORD ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    HWND h = app.panel = CreateWindowExW(ex, L"AuraPanel",
                                          start ? L"Aura Start" : L"Aura Search", WS_POPUP | WS_CLIPCHILDREN,
                                          r.left, r.top, 1, 1, nullptr, nullptr, module(), nullptr);
     if (!h)
@@ -671,13 +713,22 @@ void showPanel(bool start)
         y = r.top + px(10);
     if (app.cfg.placement == 2 || start)
         y = std::max<int>(r.top + 8, r.bottom - ht - px(app.cfg.barHeight + app.cfg.margin + 12));
-    SetWindowPos(h, HWND_TOPMOST, r.left + (width(r) - w) / 2, y, w, ht, SWP_NOACTIVATE);
+    SetWindowPos(h, nullptr, r.left + (width(r) - w) / 2, y, w, ht, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    HMONITOR mon = MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST);
+    layerRegister(h, LayerBand::Panel, mon);
+    layerSetState(h, true, false);
     shape(h, px(app.cfg.searchRadius), lite() ? 100 : app.cfg.searchOpacity);
-    p.bg = CreateSolidBrush(rgb(palette(app.cfg).bg));
+    auto baseMat = resolveGlass(app.cfg, mon, bounds(h));
+    unsigned fieldBg = blend(baseMat.bg, baseMat.fg, baseMat.darkInk ? 8 : 7);
+    p.bg = CreateSolidBrush(rgb(fieldBg));
     p.font =
-        CreateFontW(-px(22), 0, 0, 0, 500, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        CreateFontW(-px(18), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                    face(app.cfg.fontFamily));
     p.edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, px(65), px(22),
                              w - px(155), px(31), h, nullptr, module(), nullptr);
+    if (glassShouldUseNoRedirection())
+        if (HRGN rgn = CreateRectRgn(0, 0, 0, 0); rgn && !SetWindowRgn(p.edit, rgn, FALSE))
+            DeleteObject(rgn);
     SendMessageW(p.edit, WM_SETFONT, WPARAM(p.font), 0);
     SendMessageW(p.edit, EM_SETLIMITTEXT, 256, 0);
     SetWindowSubclass(p.edit, editProc, 1, 0);

@@ -75,10 +75,14 @@ const vector<Option> settingsSchema = {
     OPT(notchStyle, 0, 2, 16, "Notch style", "Adaptive|Floating Pill|Camera Bezel"),
     OPT(notchSize, 0, 2, 16, "Notch size", "Compact|Standard|Wide"),
     OPT(notchMonitors, 0, 1, 16, "Notch displays", "Primary|All monitors"),
+    OPT(notchVisibility, 0, 4, 16, "Notch visibility",
+        "Always on top|Desktop only|Intelligent|Auto-hide|Reserved space"),
     OPT(notchFeatures, 0, 1023, -1, "Notch modules", ""),
     FLAG(syncTheme, 3, "Follow Windows light / dark"),
-    FLAG(reserveSpace, 3, "Reserve space when visible"),
-    FLAG(hide, 3, "Auto-hide"),
+    OPT(dockVisibility, 0, 4, 3, "Dock visibility",
+        "Always on top|Desktop only|Intelligent|Auto-hide|Reserved space"),
+    FLAG(reserveSpace, -1, "Reserve space when visible"),
+    FLAG(hide, -1, "Auto-hide"),
     FLAG(fullscreen, 3, "Yield to fullscreen"),
     FLAG(allMonitors, 3, "All monitors"),
     FLAG(preview, 3, "Window thumbnails"),
@@ -99,7 +103,7 @@ const vector<Option> settingsSchema = {
     FLAG(network, 5, "Download rate"),
     FLAG(media, 5, "Media controls"),
     FLAG(desktop, 5, "Task View"),
-    OPT(profile, 0, 3, 6, "Graphics profile", "Battery Saver|Performance|Balanced|Ultra"),
+    OPT(profile, 0, 3, 6, "Performance mode", "Efficiency|Low Power|Balanced|Ultra"),
     FLAG(gamingAutoPause, 6, "Gaming Mode auto-pause"),
     FLAG(reducedMotion, 6, "Reduced motion"),
     FLAG(reducedTransparency, 6, "Reduced transparency"),
@@ -144,7 +148,7 @@ bool loadSettings(const fs::path& path, Settings& dest, bool importing)
             return false;
         auto j = JsonObject::Parse(winrt::to_hstring(std::string_view(bytes, n)));
         auto version = j.GetNamedNumber(L"version");
-        if ((version != 1 && version != 2 && version != 3 && version != 4) ||
+        if ((version != 1 && version != 2 && version != 3 && version != 4 && version != 5) ||
             j.Size() > settingsSchema.size() + 8)
             return false;
         Settings s;
@@ -167,6 +171,18 @@ bool loadSettings(const fs::path& path, Settings& dest, bool importing)
         {
             // Map legacy 0..2 profiles (Ultra Lite, Balanced, Ultra Premium) into 0..3
             s.profile = s.profile == 0 ? 0 : s.profile == 1 ? 2 : 3;
+        }
+        if (!j.HasKey(L"dockVisibility"))
+        {
+            if (s.reserveSpace)
+                s.dockVisibility = 4;
+            else if (s.hide)
+                s.dockVisibility = 3;
+        }
+        else
+        {
+            s.hide = s.dockVisibility == 3 ? 1 : 0;
+            s.reserveSpace = s.dockVisibility == 4 ? 1 : 0;
         }
         if (j.HasKey(L"pins"))
         {

@@ -2,11 +2,13 @@
 #include "devices.h"
 #include "experience.h"
 #include "hub.h"
+#include "layers.h"
+#include "notch.h"
 #include "ui.h"
 
 namespace
 {
-constexpr int kBarHeightDip = 29;
+constexpr int kBarHeightDip = 28;
 constexpr UINT kMenuHoverLeaveTimer = 77;
 
 struct MenuActionItem
@@ -290,12 +292,15 @@ void openAuraDropdown(HWND owner, POINT anchor)
     }
 }
 
+bool abnFullscreen = false;
+
 void updateMenuBarReservation(MenuBarWnd& mb, bool want)
 {
     if (app.testing || !mb.h)
         return;
     bool isPrimary = !bars.empty() && bars.front().get() == &mb;
-    bool shouldReserve = want && isPrimary && app.cfg.reserveSpace && app.cfg.edge != 1 && !mb.suppressed;
+    bool wantReserve = app.cfg.reserveSpace || app.cfg.notchVisibility == 4 || app.cfg.dockVisibility == 4;
+    bool shouldReserve = want && isPrimary && wantReserve && app.cfg.edge != 1 && !mb.suppressed;
     if (!shouldReserve)
     {
         if (mb.reserved)
@@ -327,21 +332,22 @@ void paintBar(MenuBarWnd& w)
     auto& c = d.c;
     int bw = d.w, bh = d.ht;
 
-    // Bottom prism hairline separation
-    d.stroke(0, bh - 1, bw, bh - 1, d.line, 1, 130);
+    // Subtle glass bottom separation hairline
+    d.stroke(0, bh - 1, bw, bh - 1, d.mat.rimTop, 1, d.mat.darkInk ? 30 : 38);
 
     bool darkInk = c.fg < 0x808080;
     auto pillHover = [&](int id, int x, int y, int pw, int ph, bool active = false) {
         d.hit.add(id, d.r(x, y, pw, ph));
         bool over = w.hits.hover == id;
         if (over || active)
-            d.rect(x, y, pw, ph, active ? blend(d.fill, c.accent, 22) : blend(c.bg, c.fg, darkInk ? 11 : 14), 7);
+            d.rect(x, y, pw, ph, active ? blend(d.fill, c.accent, 18) : c.fg, 6, 0,
+                   active ? 155 : (darkInk ? 20 : 28));
         return over || active;
     };
 
-    int notchHalf = app.cfg.notch ? 124 : 0;
-    int centerLeft = bw / 2 - notchHalf - 10;
-    int centerRight = bw / 2 + notchHalf + 10;
+    int notchHalf = app.cfg.notch ? notchClearanceHalfDip(w.monitor) : 0;
+    int centerLeft = bw / 2 - notchHalf;
+    int centerRight = bw / 2 + notchHalf;
 
     // 1. Left Cluster: AuraBar mark + active external app + app actions
     int lx = 10;
@@ -398,17 +404,17 @@ void paintBar(MenuBarWnd& w)
     }
 
     // Control Center (macOS twin toggle switches vector)
-    int ccW = 32;
+    int ccW = 30;
     if (rx - ccW >= centerRight)
     {
         int x0 = rx - ccW;
         bool active = app.fly != nullptr;
         pillHover(21, x0, 3, ccW, bh - 6, active);
         int cx = x0 + ccW / 2, cy = bh / 2;
-        d.rect(cx - 8, cy - 6, 16, 5, d.muted, 3, 1, 210);
-        d.ellipse(cx + 1, cy - 5, 3, 3, active ? c.accent : c.fg, 0, 240);
-        d.rect(cx - 8, cy + 1, 16, 5, d.muted, 3, 1, 210);
-        d.ellipse(cx - 5, cy + 2, 3, 3, active ? c.accent : c.fg, 0, 240);
+        d.rect(cx - 7, cy - 6, 14, 5, active ? c.accent : d.muted, 3, 0, active ? 180 : 120);
+        d.ellipse(cx + 2, cy - 5, 3, 3, active ? 0xffffff : c.fg, 0, 245);
+        d.rect(cx - 7, cy + 1, 14, 5, active ? c.accent : d.muted, 3, 0, active ? 180 : 120);
+        d.ellipse(cx - 5, cy + 2, 3, 3, active ? 0xffffff : c.fg, 0, 245);
         rx = x0 - 3;
     }
 
@@ -432,9 +438,9 @@ void paintBar(MenuBarWnd& w)
         {
             int x0 = rx - batW;
             pillHover(23, x0, 3, batW, bh - 6);
-            unsigned chgCol = darkInk ? 0x1ea34a : 0x34c759;
-            unsigned critCol = darkInk ? 0xd93025 : 0xff453a;
-            unsigned warnCol = darkInk ? 0xd97706 : 0xff9f0a;
+            unsigned chgCol = darkInk ? 0x15803d : 0x34c759;
+            unsigned critCol = darkInk ? 0xc81e1e : 0xff453a;
+            unsigned warnCol = darkInk ? 0xb45309 : 0xff9f0a;
             bool plugged = bat.charging || bat.acOnline;
             unsigned fillCol = plugged        ? chgCol
                                : bat.critical ? critCol
@@ -546,10 +552,34 @@ LRESULT CALLBACK menuBarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             EndPaint(h, &ps);
         }
         return 0;
+    case WM_APP + 118:
+        if (wp == ABN_FULLSCREENAPP)
+        {
+            abnFullscreen = (lp != 0);
+            PostMessageW(app.main, refreshMsg, 0, 0);
+        }
+        else if ((wp == ABN_POSCHANGED || wp == ABN_STATECHANGE) && w && w->reserved)
+        {
+            APPBARDATA data{sizeof data};
+            data.hWnd = h;
+            data.uEdge = ABE_TOP;
+            data.rc = w->shown;
+            SHAppBarMessage(ABM_QUERYPOS, &data);
+            data.rc.bottom = data.rc.top + height(w->shown);
+            SHAppBarMessage(ABM_SETPOS, &data);
+            PostMessageW(app.main, refreshMsg, 0, 0);
+        }
+        return 0;
     case WM_DPICHANGED:
+        if (w)
+        {
+            w->dpi = GetDpiForWindow(h);
+            updateMenuBarReservation(*w, !w->suppressed);
+        }
         PostMessageW(app.main, monitorMsg, 0, 0);
         return 0;
     case WM_NCDESTROY:
+        layerUnregister(h);
         releaseEdge(h);
         glassDetach(h);
         return 0;
@@ -663,9 +693,11 @@ BOOL CALLBACK enumMonMenu(HMONITOR m, HDC, LPRECT, LPARAM)
         return TRUE;
     auto mb = std::make_unique<MenuBarWnd>();
     mb->monitor = m;
-    mb->h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"AuraBar.MenuBar",
-                            L"AuraBar Menu Bar", WS_POPUP, mi.rcMonitor.left, mi.rcMonitor.top, 1, 1,
-                            nullptr, nullptr, module(), nullptr);
+    DWORD ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    mb->h = CreateWindowExW(ex, L"AuraBar.MenuBar", L"AuraBar Menu Bar", WS_POPUP, mi.rcMonitor.left,
+                            mi.rcMonitor.top, 1, 1, nullptr, nullptr, module(), nullptr);
     if (!mb->h)
         return TRUE;
     mb->dpi = GetDpiForWindow(mb->h);
@@ -674,11 +706,14 @@ BOOL CALLBACK enumMonMenu(HMONITOR m, HDC, LPRECT, LPARAM)
     bars.push_back(std::move(mb));
     auto* ptr = bars.back().get();
     app.menuBars.push_back(ptr->h);
+    layerRegister(ptr->h, LayerBand::MenuBar, m);
+    layerSetState(ptr->h, true, false);
     updateMenuBarReservation(*ptr, true);
-    SetWindowPos(ptr->h, HWND_TOPMOST, ptr->shown.left, ptr->shown.top, width(ptr->shown), bh,
-                 SWP_NOACTIVATE);
+    SetWindowPos(ptr->h, nullptr, ptr->shown.left, ptr->shown.top, width(ptr->shown), bh,
+                 SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     shape(ptr->h, 0, lite() ? 100 : app.cfg.opacity);
     ShowWindow(ptr->h, SW_SHOWNA);
+    layerRestack(m);
     redraw(ptr->h);
     UpdateWindow(ptr->h);
     return TRUE;
@@ -695,8 +730,10 @@ int menuBarHeightPx(HMONITOR mon)
 
 void clearMenuBars()
 {
+    abnFullscreen = false;
     for (auto& b : bars)
     {
+        layerUnregister(b->h);
         updateMenuBarReservation(*b, false);
         DestroyWindow(b->h);
     }
@@ -722,21 +759,32 @@ void redrawMenuBars()
 
 void suppressMenuBars(HWND fg, bool locked)
 {
-    DWORD pid = 0;
-    if (fg)
-        GetWindowThreadProcessId(fg, &pid);
-    auto r = bounds(fg);
+    bool secureDesktop = !app.testing && isSecureDesktopActive();
     for (auto& b : bars)
     {
-        auto m = work(b->monitor, true);
-        bool full = app.cfg.fullscreen && fg && fg != GetShellWindow() && pid != GetCurrentProcessId() &&
-                    !IsIconic(fg) && r.left <= m.left && r.top <= m.top && r.right >= m.right &&
-                    r.bottom >= m.bottom && !(GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION);
-        bool wantHide = locked || full;
-        if (b->suppressed == wantHide)
-            continue;
-        b->suppressed = wantHide;
-        ShowWindow(b->h, wantHide ? SW_HIDE : SW_SHOWNA);
-        updateMenuBarReservation(*b, !wantHide);
+        auto snap = captureMonitorSnapshot(b->monitor, b->shown, false,
+                                           app.fly != nullptr || app.panel != nullptr || app.menu,
+                                           app.cfg.fullscreen != 0);
+        snap.sessionLocked = app.locked || locked;
+        snap.secureDesktop = secureDesktop;
+        if (abnFullscreen && !snap.foregroundIsDesktop)
+            snap.foregroundIsFullscreen = true;
+        bool wantHide = snap.sessionLocked || snap.secureDesktop ||
+                        (snap.foregroundIsFullscreen && app.cfg.fullscreen);
+        if (!wantHide && !app.cfg.reserveSpace && app.cfg.notchVisibility == 1 && !snap.foregroundIsDesktop &&
+            snap.foregroundOverlapsRect && !snap.interactiveActive)
+            wantHide = true;
+        if (b->suppressed != wantHide)
+        {
+            b->suppressed = wantHide;
+            ShowWindow(b->h, wantHide ? SW_HIDE : SW_SHOWNA);
+            layerSetState(b->h, !wantHide, false);
+            updateMenuBarReservation(*b, !wantHide);
+        }
+        else
+        {
+            layerSetState(b->h, !wantHide, false);
+        }
+        (void)fg;
     }
 }

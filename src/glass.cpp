@@ -66,9 +66,9 @@ int recommendProfile()
     }
     double vramGiB = double(bestVram) / (1024.0 * 1024.0 * 1024.0);
     if (ramGiB < 5.0 || vramGiB < 0.25)
-        return 1; // Performance
+        return 0; // Efficiency
     if (ramGiB >= 12.0 && vramGiB >= 3.0)
-        return 3; // Ultra
+        return 3; // Ultra Premium
     return 2;     // Balanced (ideal for 8 GB + Ryzen 5 4600H + GTX 1650)
 }
 
@@ -89,7 +89,7 @@ class BlurInteropEffect
 {
     winrt::hstring name_{L"Blur"};
     WGE::IGraphicsEffectSource src_{nullptr};
-    float dev_ = 16.0f;
+    float dev_ = 20.0f;
 
   public:
     BlurInteropEffect(WGE::IGraphicsEffectSource src, float dev) : src_(std::move(src)), dev_(dev) {}
@@ -165,7 +165,7 @@ class SaturationInteropEffect
 {
     winrt::hstring name_{L"Sat"};
     WGE::IGraphicsEffectSource src_{nullptr};
-    float sat_ = 1.25f;
+    float sat_ = 1.32f;
 
   public:
     SaturationInteropEffect(WGE::IGraphicsEffectSource src, float sat) : src_(std::move(src)), sat_(sat) {}
@@ -239,17 +239,25 @@ struct HostSurface
     WUC::CompositionDrawingSurface surface{nullptr};
     ComPtr<ABI_WUC::ICompositionDrawingSurfaceInterop> surfaceInterop;
     ComPtr<ID2D1Bitmap> cachedRefract;
+    ComPtr<ID2D1PathGeometry> cachedShapeGeo;
+    RECT cachedGeoRect{};
+    int cachedGeoRadius = -1;
+    GlassShape cachedGeoShape = GlassShape::Rounded;
     RECT cachedScreenRect{};
     float cachedRefraction = -1.0f, cachedBlur = -1.0f;
     wstring cachedWpPath;
     int width = 0, height = 0, radius = -1;
     GlassShape shape = GlassShape::Rounded;
+    RECT clipRect{};
+    bool hasCustomClip = false;
+    bool clipBackdropOnly = false;
     bool liveBackdrop = false;
     bool activeDraw = false;
 
     void closeAll()
     {
         cachedRefract.Reset();
+        cachedShapeGeo.Reset();
         surfaceInterop.Reset();
         auto closeObj = [](auto& obj) {
             if (obj)
@@ -309,8 +317,9 @@ class D2DPathSource
     }
 };
 
-ComPtr<ID2D1PathGeometry> createSignaturePath(ID2D1Factory* fac, float fw, float fh, float fr,
-                                              GlassShape shape)
+// Creates exact tangent-continuous geometry for capsules and MacBook-style top-edge curved notch silhouettes.
+ComPtr<ID2D1PathGeometry> createSignaturePathRect(ID2D1Factory* fac, float x0, float y0, float fw, float fh,
+                                                  float fr, GlassShape shape)
 {
     ComPtr<ID2D1PathGeometry> geo;
     if (!fac || fw < 2.0f || fh < 2.0f || FAILED(fac->CreatePathGeometry(&geo)))
@@ -319,110 +328,59 @@ ComPtr<ID2D1PathGeometry> createSignaturePath(ID2D1Factory* fac, float fw, float
     if (FAILED(geo->Open(&sink)))
         return nullptr;
 
-    float r = std::clamp(fr, 0.0f, std::min(fw, fh) * 0.45f);
+    constexpr float kKappa = 0.55228475f;
+    float x1 = x0 + fw, y1 = y0 + fh;
+
     if (shape == GlassShape::SculptedNotch)
     {
-        float wing = std::clamp(fh * 0.25f, 12.0f, fw * 0.085f);
-        float dip = std::clamp(fh * 0.08f, 3.0f, 6.0f);
-        float botY = std::max(8.0f, fh - dip);
-        sink->BeginFigure({0.0f, 0.0f}, D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine({fw, 0.0f});
-        sink->AddBezier({{fw - wing * 0.28f, 0.0f}, {fw - wing * 0.36f, botY * 0.88f}, {fw - wing, botY}});
-        sink->AddBezier({{fw * 0.5f + wing * 1.1f, botY}, {fw * 0.5f + 22.0f, fh - 0.5f}, {fw * 0.5f, fh}});
-        sink->AddBezier({{fw * 0.5f - 22.0f, fh - 0.5f}, {fw * 0.5f - wing * 1.1f, botY}, {wing, botY}});
-        sink->AddBezier({{wing * 0.36f, botY * 0.88f}, {wing * 0.28f, 0.0f}, {0.0f, 0.0f}});
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    }
-    else if (shape == GlassShape::SculptedCrown)
-    {
-        float crown = std::clamp(fh * 0.02f, 5.0f, 8.0f);
-        float cr = std::clamp(r, 14.0f, std::min(fw, fh) * 0.12f);
-        float midX = fw * 0.5f;
-        sink->BeginFigure({0.0f, crown + cr}, D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddQuadraticBezier({{0.0f, crown}, {cr, crown}});
-        sink->AddLine({std::max(cr, midX - 66.0f), crown});
-        sink->AddBezier({{midX - 36.0f, crown}, {midX - 16.0f, crown * 0.22f}, {midX, 0.0f}});
-        sink->AddBezier({{midX + 16.0f, crown * 0.22f}, {midX + 36.0f, crown}, {std::min(fw - cr, midX + 66.0f), crown}});
-        sink->AddLine({fw - cr, crown});
-        sink->AddQuadraticBezier({{fw, crown}, {fw, crown + cr}});
-        sink->AddLine({fw, fh - cr});
-        sink->AddQuadraticBezier({{fw, fh}, {fw - cr, fh}});
-        sink->AddLine({cr, fh});
-        sink->AddQuadraticBezier({{0.0f, fh}, {0.0f, fh - cr}});
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    }
-    else if (shape == GlassShape::SculptedDock)
-    {
-        float dip = std::clamp(fh * 0.08f, 3.0f, 6.0f);
-        float ear = std::clamp(fh * 0.36f, 12.0f, fw * 0.08f);
-        float topY = 2.0f;
-        float shoulder = std::clamp(r, 14.0f, fh * 0.42f);
-        float bodyB = fh - dip;
-        float midX = fw * 0.5f;
-        sink->BeginFigure({0.0f, fh * 0.36f}, D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddBezier({{ear * 0.25f, topY}, {ear * 0.65f, topY}, {ear + shoulder * 0.35f, topY}});
-        sink->AddLine({fw - ear - shoulder * 0.35f, topY});
-        sink->AddBezier({{fw - ear * 0.65f, topY}, {fw - ear * 0.25f, topY}, {fw, fh * 0.36f}});
-        sink->AddBezier({{fw - ear * 0.15f, bodyB * 0.90f}, {fw - ear * 0.55f, bodyB}, {fw - ear * 1.15f, bodyB}});
-        sink->AddBezier({{midX + 44.0f, bodyB}, {midX + 16.0f, fh - 0.5f}, {midX, fh}});
-        sink->AddBezier({{midX - 16.0f, fh - 0.5f}, {midX - 44.0f, bodyB}, {ear * 1.15f, bodyB}});
-        sink->AddBezier({{ear * 0.55f, bodyB}, {ear * 0.15f, bodyB * 0.90f}, {0.0f, fh * 0.36f}});
+        // Tangent-continuous top-edge notch: concave circular ear fillets flowing into smooth bottom corners.
+        float ear = std::clamp(fh * 0.24f, 8.0f, 13.0f);
+        float bx0 = x0 + ear, bx1 = x1 - ear;
+        float bw = std::max(4.0f, bx1 - bx0);
+        float r = std::clamp(fr, 6.0f, std::min(bw * 0.45f, fh * 0.72f));
+        float ke = ear * kKappa;
+        float kr = r * kKappa;
+
+        sink->BeginFigure({x0, y0}, D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine({x1, y0});
+        sink->AddBezier({{x1 - ke, y0}, {bx1, y0 + ear - ke}, {bx1, y0 + ear}});
+        sink->AddLine({bx1, y1 - r});
+        sink->AddBezier({{bx1, y1 - r + kr}, {bx1 - r + kr, y1}, {bx1 - r, y1}});
+        sink->AddLine({bx0 + r, y1});
+        sink->AddBezier({{bx0 + r - kr, y1}, {bx0, y1 - r + kr}, {bx0, y1 - r}});
+        sink->AddLine({bx0, y0 + ear});
+        sink->AddBezier({{bx0, y0 + ear - ke}, {x0 + ke, y0}, {x0, y0}});
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     }
     else
     {
-        sink->BeginFigure({r, 0.0f}, D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine({fw - r, 0.0f});
-        sink->AddQuadraticBezier({{fw, 0.0f}, {fw, r}});
-        sink->AddLine({fw, fh - r});
-        sink->AddQuadraticBezier({{fw, fh}, {fw - r, fh}});
-        sink->AddLine({r, fh});
-        sink->AddQuadraticBezier({{0.0f, fh}, {0.0f, fh - r}});
-        sink->AddLine({0.0f, r});
-        sink->AddQuadraticBezier({{0.0f, 0.0f}, {r, 0.0f}});
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        float r = std::clamp(fr, 0.0f, std::min(fw, fh) * 0.5f);
+        if (r <= 0.5f)
+        {
+            sink->BeginFigure({x0, y0}, D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine({x1, y0});
+            sink->AddLine({x1, y1});
+            sink->AddLine({x0, y1});
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
+        else
+        {
+            float k = r * kKappa;
+            sink->BeginFigure({x0 + r, y0}, D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine({x1 - r, y0});
+            sink->AddBezier({{x1 - r + k, y0}, {x1, y0 + r - k}, {x1, y0 + r}});
+            sink->AddLine({x1, y1 - r});
+            sink->AddBezier({{x1, y1 - r + k}, {x1 - r + k, y1}, {x1 - r, y1}});
+            sink->AddLine({x0 + r, y1});
+            sink->AddBezier({{x0 + r - k, y1}, {x0, y1 - r + k}, {x0, y1 - r}});
+            sink->AddLine({x0, y0 + r});
+            sink->AddBezier({{x0, y0 + r - k}, {x0 + r - k, y0}, {x0 + r, y0}});
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
     }
     if (FAILED(sink->Close()))
         return nullptr;
     return geo;
-}
-
-void drawAuraDiamond(ID2D1DeviceContext* dc, ID2D1Factory* fac, float cx, float cy, float rad,
-                     unsigned coreCol, unsigned glowCol, float alpha = 1.0f)
-{
-    if (!dc || !fac || rad < 2.0f || alpha <= 0.02f)
-        return;
-    D2D1_GRADIENT_STOP haloStops[] = {
-        {0.0f, D2D1::ColorF(glowCol, 0.55f * alpha)},
-        {0.48f, D2D1::ColorF(0x8b5cf6, 0.22f * alpha)},
-        {1.0f, D2D1::ColorF(0x8b5cf6, 0.0f)}};
-    ComPtr<ID2D1GradientStopCollection> hCols;
-    ComPtr<ID2D1RadialGradientBrush> hGrad;
-    if (SUCCEEDED(dc->CreateGradientStopCollection(haloStops, 3, &hCols)) &&
-        SUCCEEDED(dc->CreateRadialGradientBrush(
-            D2D1::RadialGradientBrushProperties({cx, cy}, {0, 0}, rad * 2.8f, rad * 2.8f), hCols.Get(), &hGrad)))
-    {
-        dc->FillEllipse(D2D1::Ellipse({cx, cy}, rad * 2.8f, rad * 2.8f), hGrad.Get());
-    }
-
-    ComPtr<ID2D1PathGeometry> star;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (SUCCEEDED(fac->CreatePathGeometry(&star)) && SUCCEEDED(star->Open(&sink)))
-    {
-        float inner = rad * 0.28f;
-        sink->BeginFigure({cx, cy - rad}, D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddQuadraticBezier({{cx + inner * 0.65f, cy - inner * 0.65f}, {cx + rad, cy}});
-        sink->AddQuadraticBezier({{cx + inner * 0.65f, cy + inner * 0.65f}, {cx, cy + rad}});
-        sink->AddQuadraticBezier({{cx - inner * 0.65f, cy + inner * 0.65f}, {cx - rad, cy}});
-        sink->AddQuadraticBezier({{cx - inner * 0.65f, cy - inner * 0.65f}, {cx, cy - rad}});
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        if (SUCCEEDED(sink->Close()))
-        {
-            ComPtr<ID2D1SolidColorBrush> br;
-            if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(coreCol, 0.96f * alpha), &br)))
-                dc->FillGeometry(star.Get(), br.Get());
-        }
-    }
 }
 
 struct Engine
@@ -519,8 +477,8 @@ struct Engine
                 if (hostBackdrop)
                 {
                     WUC::CompositionEffectSourceParameter srcParam(L"Backdrop");
-                    auto blur = winrt::make<BlurInteropEffect>(srcParam, 18.0f);
-                    auto sat = winrt::make<SaturationInteropEffect>(blur, 1.3f);
+                    auto blur = winrt::make<BlurInteropEffect>(srcParam, 20.0f);
+                    auto sat = winrt::make<SaturationInteropEffect>(blur, 1.34f);
                     backdropFactory = compositor.CreateEffectFactory(
                         sat, {L"Blur.BlurAmount", L"Sat.Saturation"});
                 }
@@ -545,6 +503,7 @@ struct Engine
         for (auto& [h, host] : hosts)
         {
             host.cachedRefract.Reset();
+            host.cachedShapeGeo.Reset();
             host.surface = nullptr;
             host.surfaceInterop.Reset();
             if (host.contentVis)
@@ -621,8 +580,8 @@ ComPtr<ID2D1Bitmap> buildRefractedWallpaper(ID2D1DeviceContext* dc, const Wallpa
                                              RECT screenRect, int fullW, int fullH, int radius,
                                              float refraction, float blurStdDev)
 {
-    int lw = std::clamp(fullW / 4, 24, 160);
-    int lh = std::clamp(fullH / 4, 12, 120);
+    int lw = std::clamp(fullW / 6, 16, 128);
+    int lh = std::clamp(fullH / 6, 12, 96);
     float monW = float(std::max<int>(1, width(reg.monRect)));
     float monH = float(std::max<int>(1, height(reg.monRect)));
     float u0 = float(screenRect.left - reg.monRect.left) / monW;
@@ -635,9 +594,8 @@ ComPtr<ID2D1Bitmap> buildRefractedWallpaper(ID2D1DeviceContext* dc, const Wallpa
     float r = std::clamp(float(radius) * (sx + sy) * 0.5f, 1.5f, std::min(float(lw), float(lh)) * 0.5f);
     float hw = lw * 0.5f, hh = lh * 0.5f;
     float cx = hw - r, cy = hh - r;
-    float bezel = std::clamp(std::min(float(lw), float(lh)) * 0.28f, 3.0f, 8.0f);
-    float dispStrength = (refraction / 100.0f) * 0.085f;
-    float chroma = dispStrength * 0.22f;
+    float bezel = std::clamp(std::min(float(lw), float(lh)) * 0.25f, 2.5f, 6.0f);
+    float dispStrength = (refraction / 100.0f) * 0.065f;
 
     auto sampleWp = [&](float u, float v, int shift) -> unsigned {
         float fx = std::clamp(u, 0.0f, 1.0f) * 191.0f;
@@ -654,18 +612,15 @@ ComPtr<ID2D1Bitmap> buildRefractedWallpaper(ID2D1DeviceContext* dc, const Wallpa
     for (int y = 0; y < lh; ++y)
     {
         float py = (y + 0.5f) - hh;
-        float ay = std::abs(py);
-        float qy = std::max(ay - cy, 0.0f);
+        float qy = std::max(std::abs(py) - cy, 0.0f);
         float vBase = v0 + (v1 - v0) * ((y + 0.5f) / float(lh));
         for (int x = 0; x < lw; ++x)
         {
             float px = (x + 0.5f) - hw;
-            float ax = std::abs(px);
-            float qx = std::max(ax - cx, 0.0f);
-            float dOut = std::sqrt(qx * qx + qy * qy) - r;
-            float distInside = -dOut;
-            float nx = (px / std::max(1.0f, hw)) * 0.14f;
-            float ny = (py / std::max(1.0f, hh)) * 0.14f;
+            float qx = std::max(std::abs(px) - cx, 0.0f);
+            float distInside = r - std::sqrt(qx * qx + qy * qy);
+            float nx = (px / std::max(1.0f, hw)) * 0.1f;
+            float ny = (py / std::max(1.0f, hh)) * 0.1f;
             if (distInside > 0.0f && distInside < bezel)
             {
                 float t = 1.0f - (distInside / bezel);
@@ -676,20 +631,16 @@ ComPtr<ID2D1Bitmap> buildRefractedWallpaper(ID2D1DeviceContext* dc, const Wallpa
                     nx += (px >= 0 ? 1.0f : -1.0f) * (qx / len) * strength;
                     ny += (py >= 0 ? 1.0f : -1.0f) * (qy / len) * strength;
                 }
-                else if (ax - cx > ay - cy)
-                    nx += (px >= 0 ? 1.0f : -1.0f) * strength;
-                else
-                    ny += (py >= 0 ? 1.0f : -1.0f) * strength;
             }
             float uBase = u0 + (u1 - u0) * ((x + 0.5f) / float(lw));
-            unsigned rr = sampleWp(uBase + nx * (dispStrength + chroma), vBase + ny * (dispStrength + chroma), 16);
+            unsigned rr = sampleWp(uBase + nx * dispStrength, vBase + ny * dispStrength, 16);
             unsigned gg = sampleWp(uBase + nx * dispStrength, vBase + ny * dispStrength, 8);
-            unsigned bb = sampleWp(uBase + nx * (dispStrength - chroma), vBase + ny * (dispStrength - chroma), 0);
+            unsigned bb = sampleWp(uBase + nx * dispStrength, vBase + ny * dispStrength, 0);
             pixels[size_t(y) * size_t(lw) + size_t(x)] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
         }
     }
 
-    int passes = std::clamp(int(std::lround(blurStdDev * 0.18f)), 0, 3);
+    int passes = std::clamp(int(std::lround(blurStdDev * 0.14f)), 0, 2);
     for (int pass = 0; pass < passes; ++pass)
     {
         auto copy = pixels;
@@ -716,8 +667,41 @@ ComPtr<ID2D1Bitmap> buildRefractedWallpaper(ID2D1DeviceContext* dc, const Wallpa
     return bmp;
 }
 
+void updateHostClip(Engine& e, HostSurface& host, RECT clipRect, int radius, GlassShape shape)
+{
+    int cw = std::max(1, width(clipRect));
+    int ch = std::max(1, height(clipRect));
+    float fr = float(std::clamp(radius, 0, std::min(cw, ch) / 2));
+
+    if (shape == GlassShape::Rounded)
+    {
+        host.clipGeo.Offset({float(clipRect.left), float(clipRect.top)});
+        host.clipGeo.Size({float(cw), float(ch)});
+        host.clipGeo.CornerRadius({fr, fr});
+        host.clip.Geometry(host.clipGeo);
+    }
+    else
+    {
+        bool dirty = !host.pathGeo || !EqualRect(&host.clipRect, &clipRect) || host.radius != radius ||
+                     host.shape != shape;
+        if (dirty)
+        {
+            if (auto pGeo = createSignaturePathRect(e.d2dFactory.Get(), float(clipRect.left), float(clipRect.top),
+                                                    float(cw), float(ch), fr, shape))
+            {
+                auto src = winrt::make<D2DPathSource>(std::move(pGeo));
+                WUC::CompositionPath compPath(src.as<winrt::Windows::Graphics::IGeometrySource2D>());
+                host.pathGeo = e.compositor.CreatePathGeometry(compPath);
+                host.clip.Geometry(host.pathGeo);
+            }
+        }
+    }
+    host.clipRect = clipRect;
+    host.shape = shape;
+}
+
 HostSurface* ensureHost(HWND h, int w, int ht, int radius, const GlassMaterial& mat,
-                       GlassShape shape = GlassShape::Rounded)
+                        GlassShape shape = GlassShape::Rounded)
 {
     auto& e = engine();
     if (!e.init() || !e.compositor || !e.gfxDevice)
@@ -745,25 +729,21 @@ HostSurface* ensureHost(HWND h, int w, int ht, int radius, const GlassMaterial& 
         }
 
         float fw = float(std::max(1, w)), fh = float(std::max(1, ht));
-        float fr = float(std::clamp(radius, 0, std::min(w, ht) / 2));
         host.root.Size({fw, fh});
-        if (shape == GlassShape::Rounded)
+
+        RECT activeClip = host.hasCustomClip ? host.clipRect : RECT{0, 0, w, ht};
+        if (host.clipBackdropOnly)
         {
-            host.clipGeo.Size({fw, fh});
-            host.clipGeo.CornerRadius({fr, fr});
-            host.clip.Geometry(host.clipGeo);
+            host.root.Clip(nullptr);
+            host.backdropVis.Clip(host.clip);
         }
-        else if (host.width != w || host.height != ht || host.radius != radius || host.shape != shape)
+        else
         {
-            if (auto pGeo = createSignaturePath(e.d2dFactory.Get(), fw, fh, fr, shape))
-            {
-                auto src = winrt::make<D2DPathSource>(std::move(pGeo));
-                WUC::CompositionPath compPath(src.as<winrt::Windows::Graphics::IGeometrySource2D>());
-                host.pathGeo = e.compositor.CreatePathGeometry(compPath);
-                host.clip.Geometry(host.pathGeo);
-            }
+            host.backdropVis.Clip(nullptr);
+            host.root.Clip(host.clip);
         }
-        host.shape = shape;
+        updateHostClip(e, host, activeClip, radius, shape);
+
         host.backdropVis.Size({fw, fh});
         host.contentVis.Size({fw, fh});
 
@@ -810,11 +790,13 @@ HostSurface* ensureHost(HWND h, int w, int ht, int radius, const GlassMaterial& 
             host.height = ht;
             host.radius = -1;
             host.cachedRefract.Reset();
+            host.cachedShapeGeo.Reset();
         }
         if (host.radius != radius)
         {
             host.radius = radius;
             host.cachedRefract.Reset();
+            host.cachedShapeGeo.Reset();
         }
         return &host;
     }
@@ -840,6 +822,11 @@ bool glassAvailable()
     return !GetSystemMetrics(SM_REMOTESESSION) && engine().init();
 }
 
+bool glassShouldUseNoRedirection()
+{
+    return !lite() && !app.cfg.highContrast && !app.cfg.reducedTransparency && glassAvailable();
+}
+
 GlassMaterial resolveGlass(const Settings& s, HMONITOR mon, RECT screenRect)
 {
     extern bool windowsLight;
@@ -863,52 +850,52 @@ GlassMaterial resolveGlass(const Settings& s, HMONITOR mon, RECT screenRect)
     m.end = p.end;
     m.fg = p.fg;
     m.accent = p.accent;
-    m.blurStdDev = 18.0f * blurScale;
-    m.tintAlpha = 0.48f * opacityScale;
-    m.refraction = 16.0f * refScale;
+    m.blurStdDev = 22.0f * blurScale;
+    m.tintAlpha = 0.36f * opacityScale;
+    m.refraction = 14.0f * refScale;
     m.specular = 0.72f * specScale;
     m.glowStrength = (redTrans || saver || s.profile == 0) ? 0.0f : (std::clamp(s.glow, 0, 100) / 100.0f);
-    m.violetGlow = s.highlight >= 0 ? p.accent : 0x8b5cf6;
-    m.cyanGlow = 0x22d3ee;
-    m.saturation = 1.32f;
-    m.liveHostBackdrop = !redTrans && !saver && s.profile >= 2;
+    m.violetGlow = s.highlight >= 0 ? p.accent : p.accent;
+    m.cyanGlow = blend(p.accent, 0x38bdf8, 50);
+    m.saturation = 1.38f;
+    m.liveHostBackdrop = !redTrans && !saver && s.profile >= 1;
     m.darkInk = p.fg < 0x808080;
 
     switch (m.mode)
     {
     case GlassMode::Clear:
-        m.blurStdDev = 8.0f * blurScale;
-        m.tintAlpha = (0.11f + 0.14f * tintUser) * opacityScale;
-        m.refraction = 22.0f * refScale;
-        m.specular = 0.88f * specScale;
-        m.saturation = 1.24f;
+        m.blurStdDev = 10.0f * blurScale;
+        m.tintAlpha = (0.12f + 0.14f * tintUser) * opacityScale;
+        m.refraction = 20.0f * refScale;
+        m.specular = 0.85f * specScale;
+        m.saturation = 1.28f;
         m.darkInk = wpLum > 0.56;
-        m.bg = m.darkInk ? blend(0xf4f8ff, wpAvg, 18) : blend(0x0c121e, wpAvg, 16);
-        m.end = blend(m.bg, m.accent, 14);
+        m.bg = m.darkInk ? blend(0xf6f9ff, wpAvg, 14) : blend(0x0c111d, wpAvg, 14);
+        m.end = blend(m.bg, m.accent, 10);
         m.textHalo = true;
         break;
     case GlassMode::Frosted:
-        m.blurStdDev = 22.0f * blurScale;
-        m.tintAlpha = (0.34f + 0.30f * tintUser) * opacityScale;
-        m.refraction = 15.0f * refScale;
-        m.specular = 0.75f * specScale;
-        m.saturation = 1.36f;
+        m.blurStdDev = 26.0f * blurScale;
+        m.tintAlpha = (0.28f + 0.24f * tintUser) * opacityScale;
+        m.refraction = 14.0f * refScale;
+        m.specular = 0.78f * specScale;
+        m.saturation = 1.44f;
         break;
     case GlassMode::Dark:
         m.darkInk = false;
         m.bg = blend(0x0b0f18, p.bg, 35);
-        m.end = blend(0x171d2c, p.end, 35);
-        m.blurStdDev = 18.0f * blurScale;
-        m.tintAlpha = (0.58f + 0.24f * tintUser) * opacityScale;
-        m.refraction = 14.0f * refScale;
-        m.specular = 0.70f * specScale;
+        m.end = blend(0x161c2a, p.end, 35);
+        m.blurStdDev = 20.0f * blurScale;
+        m.tintAlpha = (0.44f + 0.22f * tintUser) * opacityScale;
+        m.refraction = 12.0f * refScale;
+        m.specular = 0.72f * specScale;
         break;
     case GlassMode::Light:
         m.darkInk = true;
-        m.bg = blend(0xf4f7fc, wpAvg, 10);
-        m.end = blend(0xe4ecf8, p.accent, 12);
-        m.blurStdDev = 20.0f * blurScale;
-        m.tintAlpha = (0.62f + 0.22f * tintUser) * opacityScale;
+        m.bg = blend(0xf6f9ff, wpAvg, 8);
+        m.end = blend(0xe9f0fb, p.accent, 10);
+        m.blurStdDev = 24.0f * blurScale;
+        m.tintAlpha = (0.54f + 0.20f * tintUser) * opacityScale;
         m.refraction = 14.0f * refScale;
         m.specular = 0.84f * specScale;
         m.accent = blend(p.accent, 0x0b4c92, 48);
@@ -916,43 +903,43 @@ GlassMaterial resolveGlass(const Settings& s, HMONITOR mon, RECT screenRect)
     case GlassMode::Adaptive: {
         bool lightEnv = s.syncTheme ? windowsLight : (p.fg < 0x808080 || wpLum > 0.68);
         m.darkInk = lightEnv;
-        unsigned baseDark = blend(0x0c1320, wpAvg, 28);
-        unsigned baseLight = blend(0xf1f6fd, wpAvg, 12);
+        unsigned baseDark = blend(0x0d121f, wpAvg, 20);
+        unsigned baseLight = blend(0xf4f8ff, wpAvg, 10);
         m.bg = lightEnv ? baseLight : baseDark;
-        m.end = lightEnv ? blend(m.bg, p.accent, 14) : blend(m.bg, p.accent, 18);
-        m.blurStdDev = 18.0f * blurScale;
-        m.tintAlpha = (lightEnv ? std::max(0.72f, 0.56f + 0.28f * tintUser) : (0.36f + 0.28f * tintUser)) * opacityScale;
-        m.refraction = 16.0f * refScale;
+        m.end = lightEnv ? blend(m.bg, p.accent, 10) : blend(m.bg, p.accent, 14);
+        m.blurStdDev = 22.0f * blurScale;
+        m.tintAlpha = (lightEnv ? std::max(0.58f, 0.46f + 0.24f * tintUser) : (0.30f + 0.24f * tintUser)) * opacityScale;
+        m.refraction = 14.0f * refScale;
         m.specular = 0.76f * specScale;
-        m.accent = lightEnv ? blend(p.accent, 0x0c4f96, 45) : blend(wpAvg, p.accent, 65);
+        m.accent = lightEnv ? blend(p.accent, 0x0c4f96, 42) : blend(p.accent, 0x60a5fa, 30);
         break;
     }
     case GlassMode::Tinted:
-        m.blurStdDev = 18.0f * blurScale;
-        m.tintAlpha = (0.44f + 0.34f * tintUser) * opacityScale;
-        m.refraction = 16.0f * refScale;
+        m.blurStdDev = 20.0f * blurScale;
+        m.tintAlpha = (0.36f + 0.28f * tintUser) * opacityScale;
+        m.refraction = 14.0f * refScale;
         m.specular = 0.78f * specScale;
-        m.saturation = 1.58f;
-        m.bg = blend(p.bg, p.accent, int(25 + 35 * tintUser));
-        m.end = blend(p.end, p.accent, int(20 + 30 * tintUser));
+        m.saturation = 1.56f;
+        m.bg = blend(p.bg, p.accent, int(22 + 30 * tintUser));
+        m.end = blend(p.end, p.accent, int(18 + 26 * tintUser));
         m.darkInk = colorLuminance(m.bg) > 0.52;
         break;
     case GlassMode::Performance:
         m.liveHostBackdrop = false;
         m.blurStdDev = 4.0f;
         m.refraction = 0.0f;
-        m.tintAlpha = std::max(0.86f, opacityScale);
+        m.tintAlpha = std::max(0.88f, opacityScale);
         m.specular = 0.36f * specScale;
         break;
     case GlassMode::Transparent:
-        m.blurStdDev = 0.0f;
-        m.tintAlpha = 0.04f;
-        m.refraction = 24.0f * refScale;
-        m.specular = 0.92f * specScale;
-        m.saturation = 1.15f;
+        m.blurStdDev = 4.0f;
+        m.tintAlpha = 0.06f;
+        m.refraction = 22.0f * refScale;
+        m.specular = 0.90f * specScale;
+        m.saturation = 1.18f;
         m.darkInk = wpLum > 0.56;
-        m.bg = m.darkInk ? blend(0xf4f8ff, wpAvg, 18) : blend(0x0c121e, wpAvg, 16);
-        m.end = blend(m.bg, m.accent, 14);
+        m.bg = m.darkInk ? blend(0xf6f9ff, wpAvg, 14) : blend(0x0c111d, wpAvg, 14);
+        m.end = blend(m.bg, m.accent, 10);
         m.textHalo = true;
         break;
     }
@@ -983,9 +970,9 @@ GlassMaterial resolveGlass(const Settings& s, HMONITOR mon, RECT screenRect)
         }
     }
 
-    // Enforce WCAG >= 4.5:1 foreground readability against both the composited backdrop and glass fill.
+    // Enforce WCAG >= 4.5:1 foreground readability against composited backdrop and glass fill.
     unsigned effBg = blend(wpAvg, m.bg, int(std::clamp(m.tintAlpha, 0.0f, 1.0f) * 100.0f));
-    m.fg = m.darkInk ? 0x0e1523 : 0xf5f8ff;
+    m.fg = m.darkInk ? 0x0f172a : 0xf5f8ff;
     if (contrastRatio(effBg, m.fg) < 4.5)
     {
         unsigned darkPick = contrastRatio(effBg, 0x0b101b) >= 4.5 ? 0x0b101b : 0x070a10;
@@ -1006,12 +993,12 @@ GlassMaterial resolveGlass(const Settings& s, HMONITOR mon, RECT screenRect)
         m.accent = blend(m.accent, m.fg, 48);
 
     m.muted = blend(m.fg, effBg, 34);
-    m.rimTop = m.darkInk ? 0xffffff : blend(0xffffff, m.accent, 22);
-    m.rimBottom = m.darkInk ? blend(0x6c7fa3, m.accent, 20) : blend(m.cyanGlow, m.violetGlow, 45);
+    m.rimTop = m.darkInk ? 0xffffff : blend(0xffffff, m.accent, 14);
+    m.rimBottom = m.darkInk ? blend(0x94a3b8, m.accent, 14) : blend(0x94a3b8, m.accent, 22);
     if (m.darkInk)
         m.cyanGlow = 0x0284c7;
-    m.cardBg = m.darkInk ? blend(m.bg, 0xffffff, 28) : blend(m.bg, 0xffffff, 10);
-    m.line = m.darkInk ? blend(m.bg, 0x1e2c44, 18) : blend(m.bg, 0xffffff, 18);
+    m.cardBg = m.darkInk ? blend(m.bg, 0xffffff, 48) : blend(m.bg, 0xffffff, 9);
+    m.line = m.darkInk ? blend(m.bg, 0x1e2c44, 16) : blend(m.bg, 0xffffff, 16);
     return m;
 }
 
@@ -1035,6 +1022,41 @@ void glassDetach(HWND h)
     e.hosts.erase(it);
 }
 
+void glassSetAnimatedClip(HWND h, RECT clipRectPx, int radiusPx, GlassShape shape, bool backdropOnly)
+{
+    auto& e = engine();
+    auto it = e.hosts.find(h);
+    if (it == e.hosts.end() || !it->second.target)
+        return;
+    it->second.hasCustomClip = true;
+    it->second.clipBackdropOnly = backdropOnly;
+    if (backdropOnly)
+    {
+        it->second.root.Clip(nullptr);
+        it->second.backdropVis.Clip(it->second.clip);
+    }
+    else
+    {
+        it->second.backdropVis.Clip(nullptr);
+        it->second.root.Clip(it->second.clip);
+    }
+    updateHostClip(e, it->second, clipRectPx, radiusPx, shape);
+}
+
+void glassClearAnimatedClip(HWND h)
+{
+    auto& e = engine();
+    auto it = e.hosts.find(h);
+    if (it == e.hosts.end())
+        return;
+    it->second.hasCustomClip = false;
+    it->second.clipBackdropOnly = false;
+    it->second.backdropVis.Clip(nullptr);
+    it->second.root.Clip(it->second.clip);
+    if (it->second.width > 0 && it->second.height > 0)
+        updateHostClip(e, it->second, {0, 0, it->second.width, it->second.height}, it->second.radius, it->second.shape);
+}
+
 void glassReleaseTransient(HWND h)
 {
     glassDetach(h);
@@ -1044,12 +1066,16 @@ void glassClearGpuCaches()
 {
     auto& e = engine();
     for (auto& [h, host] : e.hosts)
+    {
         host.cachedRefract.Reset();
+        host.cachedShapeGeo.Reset();
+    }
 }
 
 ID2D1DeviceContext* glassBeginDraw(HWND h, int widthPx, int heightPx, int radiusPx, const GlassMaterial& mat,
                                    POINT pointerClient, HMONITOR mon, RECT screenRect,
-                                   bool& outUsedGpuSurface, GlassShape shape)
+                                   bool& outUsedGpuSurface, GlassShape shape,
+                                   const RECT* activeShapeRectPx)
 {
     outUsedGpuSurface = false;
     if (widthPx <= 0 || heightPx <= 0 || GetSystemMetrics(SM_REMOTESESSION))
@@ -1086,14 +1112,25 @@ ID2D1DeviceContext* glassBeginDraw(HWND h, int widthPx, int heightPx, int radius
                             D2D1_ANTIALIAS_MODE_ALIASED);
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    float fw = float(widthPx), fh = float(heightPx);
-    float fr = float(std::clamp(radiusPx, 0, std::min(widthPx, heightPx) / 2));
-    auto fillGeo = createSignaturePath(engine().d2dFactory.Get(), fw, fh, fr, shape);
+    RECT shapeRect = activeShapeRectPx ? *activeShapeRectPx : RECT{0, 0, widthPx, heightPx};
+    float sx0 = float(shapeRect.left), sy0 = float(shapeRect.top);
+    float fw = float(std::max(1, width(shapeRect))), fh = float(std::max(1, height(shapeRect)));
+    float fr = float(std::clamp(radiusPx, 0, int(std::min(fw, fh)) / 2));
+
+    if (!host->cachedShapeGeo || !EqualRect(&host->cachedGeoRect, &shapeRect) ||
+        host->cachedGeoRadius != int(fr) || host->cachedGeoShape != shape)
+    {
+        host->cachedShapeGeo = createSignaturePathRect(engine().d2dFactory.Get(), sx0, sy0, fw, fh, fr, shape);
+        host->cachedGeoRect = shapeRect;
+        host->cachedGeoRadius = int(fr);
+        host->cachedGeoShape = shape;
+    }
+    auto fillGeo = host->cachedShapeGeo;
     if (!fillGeo)
         return dc.Detach();
 
-    // 1. Prismatic Optical Edge Refraction & Chromatic Dispersion Wallpaper Lens
-    if (mat.refraction > 0.5f)
+    // 1. Offline wallpaper refraction ONLY when live HostBackdropBrush is inactive (Performance mode / fallback).
+    if (!host->liveBackdrop && mat.refraction > 0.5f)
     {
         auto* reg = wallpaperForMonitor(mon);
         if (reg && reg->valid && width(reg->monRect) > 0 && height(reg->monRect) > 0)
@@ -1104,7 +1141,7 @@ ID2D1DeviceContext* glassBeginDraw(HWND h, int widthPx, int heightPx, int radius
                                 host->cachedWpPath != reg->path;
             if (dirtyRefract)
             {
-                host->cachedRefract = buildRefractedWallpaper(dc.Get(), *reg, screenRect, widthPx, heightPx,
+                host->cachedRefract = buildRefractedWallpaper(dc.Get(), *reg, screenRect, int(fw), int(fh),
                                                               int(fr), mat.refraction, mat.blurStdDev);
                 host->cachedScreenRect = screenRect;
                 host->cachedRefraction = mat.refraction;
@@ -1117,64 +1154,55 @@ ID2D1DeviceContext* glassBeginDraw(HWND h, int widthPx, int heightPx, int radius
                 auto sz = host->cachedRefract->GetPixelSize();
                 if (SUCCEEDED(dc->CreateBitmapBrush(host->cachedRefract.Get(), &bmpBrush)))
                 {
-                    bmpBrush->SetTransform(D2D1::Matrix3x2F::Scale(
-                        fw / std::max(1u, sz.width), fh / std::max(1u, sz.height)));
+                    bmpBrush->SetTransform(D2D1::Matrix3x2F::Translation(sx0, sy0) *
+                                           D2D1::Matrix3x2F::Scale(fw / std::max(1u, sz.width),
+                                                                   fh / std::max(1u, sz.height)));
                     bmpBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                    float refAlpha = host->liveBackdrop
-                                         ? (mat.mode == GlassMode::Transparent ? 0.22f : 0.28f)
-                                         : 0.72f;
-                    bmpBrush->SetOpacity(refAlpha);
+                    bmpBrush->SetOpacity(0.45f);
                     dc->FillGeometry(fillGeo.Get(), bmpBrush.Get());
                 }
             }
         }
     }
 
-    // 2. Translucent Glass Tint & Signature Sapphire/Layered Body
+    // 2. Translucent Optical Glass Tint + Subtle Depth Gradient
     D2D1_GRADIENT_STOP bodyStops[] = {
-        {0.0f, D2D1::ColorF(mat.bg, std::clamp(mat.tintAlpha * 1.06f, 0.0f, 1.0f))},
-        {0.55f, D2D1::ColorF(blend(mat.bg, mat.end, 52), std::clamp(mat.tintAlpha * 0.94f, 0.0f, 1.0f))},
-        {1.0f, D2D1::ColorF(mat.end, std::clamp(mat.tintAlpha * 0.98f, 0.0f, 1.0f))}};
+        {0.0f, D2D1::ColorF(blend(mat.bg, mat.rimTop, mat.darkInk ? 25 : 6),
+                            std::clamp(mat.tintAlpha * 1.04f, 0.0f, 1.0f))},
+        {0.55f, D2D1::ColorF(mat.bg, std::clamp(mat.tintAlpha * 0.94f, 0.0f, 1.0f))},
+        {1.0f, D2D1::ColorF(mat.end, std::clamp(mat.tintAlpha * 1.02f, 0.0f, 1.0f))}};
     ComPtr<ID2D1GradientStopCollection> bodyCols;
     ComPtr<ID2D1LinearGradientBrush> bodyGrad;
     if (SUCCEEDED(dc->CreateGradientStopCollection(bodyStops, 3, &bodyCols)) &&
         SUCCEEDED(dc->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties({0.0f, 0.0f}, {fw * 0.35f, fh}), bodyCols.Get(), &bodyGrad)))
+            D2D1::LinearGradientBrushProperties({sx0, sy0}, {sx0, sy0 + fh}), bodyCols.Get(), &bodyGrad)))
     {
         dc->FillGeometry(fillGeo.Get(), bodyGrad.Get());
     }
 
-    // 2b. Subtle Purple & Cyan Ambient Lighting Inside the Glass Volume
-    if (mat.glowStrength > 0.05f && !mat.darkInk && widthPx > 32 && heightPx > 24)
+    // 2b. Subtle internal lens depth sheen (light top bloom, never garish neon blobs)
+    if (mat.specular > 0.05f && fw > 24 && fh > 16)
     {
-        float gx = fw * 0.26f, gy = fh * 0.16f, gr = std::max(fw, fh) * 0.55f;
-        D2D1_GRADIENT_STOP vStops[] = {{0.0f, D2D1::ColorF(mat.violetGlow, 0.16f * mat.glowStrength)},
-                                       {1.0f, D2D1::ColorF(mat.violetGlow, 0.0f)}};
-        ComPtr<ID2D1GradientStopCollection> vc;
-        ComPtr<ID2D1RadialGradientBrush> vb;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(vStops, 2, &vc)) &&
-            SUCCEEDED(dc->CreateRadialGradientBrush(
-                D2D1::RadialGradientBrushProperties({gx, gy}, {0, 0}, gr, gr), vc.Get(), &vb)))
-            dc->FillGeometry(fillGeo.Get(), vb.Get());
-
-        D2D1_GRADIENT_STOP cStops[] = {{0.0f, D2D1::ColorF(mat.cyanGlow, 0.11f * mat.glowStrength)},
-                                       {1.0f, D2D1::ColorF(mat.cyanGlow, 0.0f)}};
-        ComPtr<ID2D1GradientStopCollection> cc;
-        ComPtr<ID2D1RadialGradientBrush> cb;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(cStops, 2, &cc)) &&
-            SUCCEEDED(dc->CreateRadialGradientBrush(
-                D2D1::RadialGradientBrushProperties({fw * 0.80f, fh * 0.24f}, {0, 0}, gr * 0.85f, gr * 0.85f),
-                cc.Get(), &cb)))
-            dc->FillGeometry(fillGeo.Get(), cb.Get());
+        D2D1_GRADIENT_STOP lensStops[] = {
+            {0.0f, D2D1::ColorF(0xffffff, (mat.darkInk ? 0.22f : 0.065f) * mat.specular)},
+            {0.35f, D2D1::ColorF(0xffffff, 0.0f)},
+            {1.0f, D2D1::ColorF(0x000000, (mat.darkInk ? 0.03f : 0.10f) * mat.specular)}};
+        ComPtr<ID2D1GradientStopCollection> lCols;
+        ComPtr<ID2D1LinearGradientBrush> lGrad;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(lensStops, 3, &lCols)) &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties({sx0, sy0}, {sx0, sy0 + fh}), lCols.Get(), &lGrad)))
+            dc->FillGeometry(fillGeo.Get(), lGrad.Get());
     }
 
-    // 3. Responsive Cursor Specular Sheen
-    if (pointerClient.x >= 0 && pointerClient.y >= 0 && mat.specular > 0.05f)
+    // 3. Gentle Pointer Specular Sheen
+    if (pointerClient.x >= shapeRect.left && pointerClient.x <= shapeRect.right &&
+        pointerClient.y >= shapeRect.top && pointerClient.y <= shapeRect.bottom && mat.specular > 0.05f)
     {
-        float rad = std::clamp(std::max(fw, fh) * 0.28f, 75.0f, 220.0f);
+        float rad = std::clamp(std::max(fw, fh) * 0.24f, 64.0f, 180.0f);
         D2D1_GRADIENT_STOP glowStops[] = {
-            {0.0f, D2D1::ColorF(mat.rimTop, 0.14f * mat.specular)},
-            {0.45f, D2D1::ColorF(mat.accent, 0.06f * mat.specular)},
+            {0.0f, D2D1::ColorF(mat.rimTop, 0.09f * mat.specular)},
+            {0.55f, D2D1::ColorF(mat.accent, 0.035f * mat.specular)},
             {1.0f, D2D1::ColorF(mat.rimTop, 0.0f)}};
         ComPtr<ID2D1GradientStopCollection> gCols;
         ComPtr<ID2D1RadialGradientBrush> rBrush;
@@ -1188,57 +1216,46 @@ ID2D1DeviceContext* glassBeginDraw(HWND h, int widthPx, int heightPx, int radius
         }
     }
 
-    // 4. Signature Purple-Cyan Luminous Fresnel Rim & Top Caustic Gleam
-    if (mat.specular > 0.05f && widthPx > 8 && heightPx > 8)
+    // 4. Refined Physical Fresnel Rim Stroke (subtle specular edge, zero cheap neon border)
+    if (mat.specular > 0.05f && fw > 8 && fh > 8)
     {
-        unsigned rimA = mat.glowStrength > 0.1f && !mat.darkInk ? mat.violetGlow : mat.rimTop;
-        unsigned rimB = mat.glowStrength > 0.1f && !mat.darkInk ? mat.cyanGlow : mat.rimBottom;
+        float topRimA = (mat.darkInk ? 0.72f : 0.24f) * mat.specular;
+        float midRimA = (mat.darkInk ? 0.30f : 0.10f) * mat.specular;
+        float botRimA = (mat.darkInk ? 0.18f : 0.07f) * mat.specular;
         D2D1_GRADIENT_STOP rimStops[] = {
-            {0.0f, D2D1::ColorF(rimA, (0.48f + 0.22f * mat.glowStrength) * mat.specular)},
-            {0.38f, D2D1::ColorF(rimB, (0.34f + 0.18f * mat.glowStrength) * mat.specular)},
-            {0.72f, D2D1::ColorF(mat.rimBottom, 0.26f * mat.specular)},
-            {1.0f, D2D1::ColorF(rimA, 0.44f * mat.specular)}};
+            {0.0f, D2D1::ColorF(mat.rimTop, topRimA)},
+            {0.35f, D2D1::ColorF(mat.rimTop, midRimA)},
+            {1.0f, D2D1::ColorF(mat.rimBottom, botRimA)}};
         ComPtr<ID2D1GradientStopCollection> rCols;
         ComPtr<ID2D1LinearGradientBrush> rGrad;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(rimStops, 4, &rCols)) &&
+        if (SUCCEEDED(dc->CreateGradientStopCollection(rimStops, 3, &rCols)) &&
             SUCCEEDED(dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties({0.0f, 0.0f}, {fw, fh * 0.65f}), rCols.Get(), &rGrad)))
+                D2D1::LinearGradientBrushProperties({sx0, sy0}, {sx0, sy0 + fh}), rCols.Get(), &rGrad)))
         {
-            dc->DrawGeometry(fillGeo.Get(), rGrad.Get(), 2.2f);
+            dc->DrawGeometry(fillGeo.Get(), rGrad.Get(), 1.25f);
         }
 
-        if (shape == GlassShape::Rounded || shape == GlassShape::SculptedDock)
+        // Subtle inner caustic edge gleam along top horizontal edge
+        if (shape == GlassShape::Rounded && fw > 2.0f * fr + 16.0f)
         {
-            float edgeInset = std::clamp(fr * 0.65f, 8.0f, fw * 0.24f);
-            if (fw > 2.0f * edgeInset + 8.0f)
+            float edgeInset = std::clamp(fr * 0.75f, 8.0f, fw * 0.22f);
+            float topY = sy0 + 1.0f;
+            D2D1_GRADIENT_STOP topStops[] = {
+                {0.0f, D2D1::ColorF(0xffffff, 0.0f)},
+                {0.25f, D2D1::ColorF(0xffffff, (mat.darkInk ? 0.50f : 0.18f) * mat.specular)},
+                {0.50f, D2D1::ColorF(0xffffff, (mat.darkInk ? 0.65f : 0.28f) * mat.specular)},
+                {0.75f, D2D1::ColorF(0xffffff, (mat.darkInk ? 0.50f : 0.18f) * mat.specular)},
+                {1.0f, D2D1::ColorF(0xffffff, 0.0f)}};
+            ComPtr<ID2D1GradientStopCollection> tCols;
+            ComPtr<ID2D1LinearGradientBrush> tGrad;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(topStops, 5, &tCols)) &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties({sx0 + edgeInset, topY}, {sx0 + fw - edgeInset, topY}),
+                    tCols.Get(), &tGrad)))
             {
-                float topY = shape == GlassShape::SculptedDock ? 2.5f : 1.25f;
-                D2D1_GRADIENT_STOP topStops[] = {
-                    {0.0f, D2D1::ColorF(mat.rimTop, 0.0f)},
-                    {0.25f, D2D1::ColorF(mat.rimTop, 0.50f * mat.specular)},
-                    {0.50f, D2D1::ColorF(0xffffff, 0.68f * mat.specular)},
-                    {0.75f, D2D1::ColorF(mat.cyanGlow, 0.42f * mat.specular)},
-                    {1.0f, D2D1::ColorF(mat.rimTop, 0.0f)}};
-                ComPtr<ID2D1GradientStopCollection> tCols;
-                ComPtr<ID2D1LinearGradientBrush> tGrad;
-                if (SUCCEEDED(dc->CreateGradientStopCollection(topStops, 5, &tCols)) &&
-                    SUCCEEDED(dc->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties({edgeInset, topY}, {fw - edgeInset, topY}),
-                        tCols.Get(), &tGrad)))
-                {
-                    dc->DrawLine({edgeInset, topY}, {fw - edgeInset, topY}, tGrad.Get(), 1.15f);
-                }
+                dc->DrawLine({sx0 + edgeInset, topY}, {sx0 + fw - edgeInset, topY}, tGrad.Get(), 0.85f);
             }
         }
-    }
-
-    // 5. Signature 4-Pointed Aura Diamond Emblem on Sculpted Apex
-    if (shape != GlassShape::Rounded && mat.glowStrength > 0.05f && widthPx > 64)
-    {
-        float ay = shape == GlassShape::SculptedCrown ? 5.5f : (fh - 5.0f);
-        float ar = (shape == GlassShape::SculptedNotch || shape == GlassShape::SculptedDock) && heightPx < 48 ? 4.2f : 5.8f;
-        drawAuraDiamond(dc.Get(), engine().d2dFactory.Get(), fw * 0.5f, ay, ar, 0xeef6ff, mat.cyanGlow,
-                        std::clamp(0.65f + 0.35f * mat.glowStrength, 0.0f, 1.0f));
     }
 
     return dc.Detach();

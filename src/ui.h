@@ -1,6 +1,7 @@
 #pragma once
 #include "app.h"
 #include "glass.h"
+#include "layers.h"
 #include "motion.h"
 struct HitMap
 {
@@ -39,7 +40,7 @@ struct Surface
     vector<Icon> keep;
     Canvas g;
     Surface(HWND h, HitMap& map, int cornerRadius = -1, POINT pointer = {-1, -1},
-            GlassShape glassShape = GlassShape::Rounded)
+            GlassShape glassShape = GlassShape::Rounded, const RECT* activeShapeRectPx = nullptr)
         : mat(resolveGlass(app.cfg, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), bounds(h))),
           c([&] {
               auto p = palette(app.cfg);
@@ -52,7 +53,8 @@ struct Surface
           dpi(GetDpiForWindow(h)), w(MulDiv(client(h).right, 96, dpi)),
           ht(MulDiv(client(h).bottom, 96, dpi)), hit(map), muted(mat.muted), line(mat.line),
           tile(mat.cardBg), fill(blend(mat.cardBg, mat.accent, 22)),
-          g(h, c, app.cfg.profile, cornerRadius >= 0 ? scale(cornerRadius, dpi) : -1, pointer, glassShape)
+          g(h, c, app.cfg.profile, cornerRadius >= 0 ? scale(cornerRadius, dpi) : -1, pointer, glassShape,
+            activeShapeRectPx)
     {
         hit.boxes.clear();
     }
@@ -135,7 +137,7 @@ struct Surface
     }
     void diamond(int cx, int cy, int radius)
     {
-        g.diamond({px(cx), px(cy)}, px(radius), 0xeef6ff, mat.cyanGlow);
+        g.diamond({px(cx), px(cy)}, px(radius), mat.darkInk ? c.fg : 0xeef6ff, mat.cyanGlow);
     }
     void image(const Item& item, int x, int y, int size)
     {
@@ -174,23 +176,35 @@ inline UINT frameMs(HWND h = nullptr)
 void showOsd(const wchar_t* glyph, const wstring& label, int percent = -1, unsigned tint = 0);
 inline void darkTitle(HWND h)
 {
-    BOOL dark = resolveGlass(app.cfg).fg > 0x808080;
+    auto mat = resolveGlass(app.cfg);
+    BOOL dark = !mat.darkInk;
     DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+    if (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION)
+    {
+        COLORREF cap = rgb(mat.darkInk ? blend(mat.bg, 0xe8eef6, 48) : blend(mat.bg, 0x050811, 24));
+        COLORREF txt = rgb(mat.fg);
+        DwmSetWindowAttribute(h, 35, &cap, sizeof cap);
+        DwmSetWindowAttribute(h, 36, &txt, sizeof txt);
+    }
 }
 inline void reveal(HWND h, int opacity = 100, bool passive = false)
 {
     darkTitle(h);
-    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | (passive ? SWP_NOACTIVATE : 0));
+    SetWindowPos(h, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW |
+                     (passive ? SWP_NOACTIVATE : 0));
+    layerSetState(h, true, false);
+    layerRestack();
     if (!passive)
         SetForegroundWindow(h);
+    InvalidateRect(h, nullptr, FALSE);
     UpdateWindow(h);
     if (glassIsAttached(h))
     {
         glassSetOpacity(h, 1.0f, motionEnabled() ? app.cfg.motion : 0);
         return;
     }
-    if (motionEnabled())
+    if (motionEnabled() && !(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP))
     {
         SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED);
         SetPropW(h, L"AuraFade", HANDLE(ULONG_PTR(GetTickCount64())));

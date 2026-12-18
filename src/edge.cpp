@@ -72,7 +72,9 @@ void releaseEdge(HWND h)
 void updateEdge(Bar& b)
 {
     auto& s = app.cfg;
-    if (app.testing || !s.reserveSpace || s.hide || app.replacing)
+    bool wantReserve = (s.dockVisibility == 4 || s.reserveSpace) && s.dockVisibility != 1 &&
+                       s.dockVisibility != 3 && !s.hide && !b.suppressed;
+    if (app.testing || !wantReserve || app.replacing)
     {
         releaseEdge(b.h);
         return;

@@ -1,6 +1,7 @@
 #include "search.h"
 #include "devices.h"
 #include "glass.h"
+#include "layers.h"
 #include "motion.h"
 #include <roapi.h>
 #include <iostream>
@@ -357,6 +358,113 @@ int main(int argc, char** argv)
         CHECK(!loadSettings(p, t));
         std::ofstream(p) << R"({"version":4,"modules":[{"id":99,"span":1}]})";
         CHECK(!loadSettings(p, t));
+        fs::remove(p);
+        fs::remove(p.wstring() + L".bak");
+        fs::remove(dir);
+    }
+    else if (test == "layer_manager")
+    {
+        WindowSnapshot base;
+        CHECK(evaluateVisibility(VisibilityMode::AlwaysOnTop, base) == LayerPlacement::TopmostVisible);
+
+        WindowSnapshot locked = base;
+        locked.sessionLocked = true;
+        for (int vm = 0; vm <= 4; ++vm)
+            CHECK(evaluateVisibility(VisibilityMode(vm), locked) == LayerPlacement::Hidden);
+
+        WindowSnapshot uac = base;
+        uac.secureDesktop = true;
+        for (int vm = 0; vm <= 4; ++vm)
+            CHECK(evaluateVisibility(VisibilityMode(vm), uac) == LayerPlacement::Hidden);
+
+        WindowSnapshot fsWin = base;
+        fsWin.foregroundIsFullscreen = true;
+        fsWin.yieldFullscreenSetting = true;
+        fsWin.foregroundIsOwn = false;
+        for (int vm = 0; vm <= 4; ++vm)
+            CHECK(evaluateVisibility(VisibilityMode(vm), fsWin) == LayerPlacement::Hidden);
+
+        WindowSnapshot desk = base;
+        desk.foregroundIsDesktop = true;
+        CHECK(evaluateVisibility(VisibilityMode::DesktopOnly, desk) == LayerPlacement::TopmostVisible);
+
+        WindowSnapshot appOverlap = base;
+        appOverlap.foregroundOverlapsRect = true;
+        CHECK(evaluateVisibility(VisibilityMode::DesktopOnly, appOverlap) == LayerPlacement::Hidden);
+
+        WindowSnapshot maxSnap = base;
+        maxSnap.foregroundOverlapsRect = true;
+        maxSnap.foregroundIsMaximizedOrSnapped = true;
+        CHECK(evaluateVisibility(VisibilityMode::Intelligent, maxSnap) == LayerPlacement::TopmostCollapsed);
+        maxSnap.edgeHovered = true;
+        CHECK(evaluateVisibility(VisibilityMode::Intelligent, maxSnap) == LayerPlacement::TopmostVisible);
+
+        WindowSnapshot hideSnap = base;
+        CHECK(evaluateVisibility(VisibilityMode::AutoHide, hideSnap) == LayerPlacement::TopmostCollapsed);
+        hideSnap.edgeHovered = true;
+        CHECK(evaluateVisibility(VisibilityMode::AutoHide, hideSnap) == LayerPlacement::TopmostVisible);
+
+        RECT rc{0, 0, 200, 32};
+        CHECK(pointInGlassGeometry({100, 16}, rc, 14, GlassShape::SculptedNotch));
+        CHECK(!pointInGlassGeometry({1, 2}, rc, 14, GlassShape::SculptedNotch));
+        CHECK(!pointInGlassGeometry({1, 1}, rc, 16, GlassShape::Rounded));
+        CHECK(pointInGlassGeometry({100, 16}, rc, 16, GlassShape::Rounded));
+
+        // Verify monotonic Z-order band invariant: Notch > Dock > MenuBar among topmost windows.
+        HWND mb = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
+                                  WS_POPUP | WS_VISIBLE, -100, -100, 20, 10, nullptr, nullptr, nullptr, nullptr);
+        HWND dk = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
+                                  WS_POPUP | WS_VISIBLE, -100, -100, 20, 10, nullptr, nullptr, nullptr, nullptr);
+        HWND nt = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
+                                  WS_POPUP | WS_VISIBLE, -100, -100, 20, 10, nullptr, nullptr, nullptr, nullptr);
+        CHECK(mb && dk && nt);
+        layerRegister(mb, LayerBand::MenuBar);
+        layerRegister(dk, LayerBand::Dock);
+        layerRegister(nt, LayerBand::Notch);
+        layerSetState(mb, true, false);
+        layerSetState(dk, true, false);
+        layerSetState(nt, true, false);
+        layerRestack();
+        auto rank = [&](HWND target) {
+            int pos = 0;
+            for (HWND w = GetTopWindow(nullptr); w; w = GetNextWindow(w, GW_HWNDNEXT), ++pos)
+                if (w == target)
+                    return pos;
+            return 99999;
+        };
+        int rNt = rank(nt), rDk = rank(dk), rMb = rank(mb);
+        CHECK(rNt < rDk && rDk < rMb);
+        layerUnregister(mb);
+        layerUnregister(dk);
+        layerUnregister(nt);
+        DestroyWindow(mb);
+        DestroyWindow(dk);
+        DestroyWindow(nt);
+    }
+    else if (test == "visibility_v5")
+    {
+        auto dir = fs::temp_directory_path() / (L"AuraBar-v5-" + to_wstring(GetCurrentProcessId()) + L"-" +
+                                                to_wstring(GetTickCount64()));
+        CHECK(fs::create_directory(dir));
+        auto p = dir / L"v5.json";
+
+        std::ofstream(p) << R"({"version":4,"reserveSpace":1,"hide":0})";
+        Settings m1;
+        CHECK(loadSettings(p, m1) && m1.dockVisibility == 4 && m1.reserveSpace == 1 && m1.hide == 0);
+
+        std::ofstream(p) << R"({"version":4,"reserveSpace":0,"hide":1})";
+        Settings m2;
+        CHECK(loadSettings(p, m2) && m2.dockVisibility == 3 && m2.hide == 1);
+
+        Settings s, t;
+        s.notchVisibility = 1;
+        s.dockVisibility = 4;
+        CHECK(saveSettings(p, s));
+        CHECK(loadSettings(p, t) && t.notchVisibility == 1 && t.dockVisibility == 4 && t.reserveSpace == 1);
+
+        std::ofstream(p) << R"({"version":5,"notchVisibility":9})";
+        CHECK(!loadSettings(p, t));
+
         fs::remove(p);
         fs::remove(p.wstring() + L".bak");
         fs::remove(dir);

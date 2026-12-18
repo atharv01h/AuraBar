@@ -1,10 +1,14 @@
-#include <windows.h>
+#include <algorithm>
+#include <array>
 #include <d2d1_1.h>
+#include <deque>
 #include <dwrite.h>
+#include <windows.h>
 #include <wincodec.h>
 #include "app.h"
 #include "devices.h"
 #include "glass.h"
+#include "layers.h"
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
@@ -53,6 +57,7 @@ struct Renderer
     std::map<int, ComPtr<IDWriteTextFormat>> fonts;
     std::map<std::pair<int, HICON>, ComPtr<ID2D1Bitmap>> bitmaps;
     bool hardware = false;
+    std::deque<std::pair<int, HICON>> bitmapOrder;
     Renderer()
     {
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2.GetAddressOf());
@@ -82,6 +87,7 @@ struct Renderer
             return target.Get();
         target.Reset();
         bitmaps.clear();
+        bitmapOrder.clear();
         return nullptr;
     }
     ID2D1Bitmap* iconBitmap(ID2D1RenderTarget* t, bool isGpuSurface, HICON h)
@@ -92,8 +98,12 @@ struct Renderer
         auto key = std::make_pair(domain, h);
         if (auto it = bitmaps.find(key); it != bitmaps.end())
             return it->second.Get();
-        if (bitmaps.size() >= 192)
-            bitmaps.clear();
+        while (bitmaps.size() >= 256 && !bitmapOrder.empty())
+        {
+            auto oldKey = bitmapOrder.front();
+            bitmapOrder.pop_front();
+            bitmaps.erase(oldKey);
+        }
         ComPtr<IWICBitmap> wicBmp;
         ComPtr<IWICFormatConverter> conv;
         ComPtr<ID2D1Bitmap> d2Bmp;
@@ -103,6 +113,7 @@ struct Renderer
                                        nullptr, 0, WICBitmapPaletteTypeCustom)) &&
             SUCCEEDED(t->CreateBitmapFromWicBitmap(conv.Get(), &d2Bmp)))
         {
+            bitmapOrder.push_back(key);
             return (bitmaps[key] = d2Bmp).Get();
         }
         return nullptr;
@@ -137,7 +148,8 @@ struct Canvas::Impl
     Impl(HWND w) : h(w), r(client(w)), out(BeginPaint(w, &ps)) {}
 };
 
-Canvas::Canvas(HWND h, Palette c, int quality, int cornerRadius, POINT pointer, GlassShape glassShape)
+Canvas::Canvas(HWND h, Palette c, int quality, int cornerRadius, POINT pointer, GlassShape glassShape,
+               const RECT* activeShapeRectPx)
     : p(std::make_unique<Impl>(h))
 {
     auto& a = *p;
@@ -149,10 +161,10 @@ Canvas::Canvas(HWND h, Palette c, int quality, int cornerRadius, POINT pointer, 
 
     // 1. Try GPU AuraGlass Composition Surface (D3D11 + Direct2D DeviceContext + HostBackdropBrush)
     if (quality >= 1 && !app.cfg.highContrast && !app.cfg.reducedTransparency && width(a.r) > 0 &&
-        height(a.r) > 0 && glassAvailable())
+        height(a.r) > 0 && glassAvailable() && !(GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION))
     {
         if (auto* rawDc2 = glassBeginDraw(h, width(a.r), height(a.r), rad, a.mat, pointer, mon, scr,
-                                          a.usedGpuSurface, glassShape))
+                                          a.usedGpuSurface, glassShape, activeShapeRectPx))
         {
             a.dc2.Attach(rawDc2);
             a.t = a.dc2.Get();
@@ -314,22 +326,29 @@ void Canvas::glassCard(RECT r, unsigned tint, int radius, int elevation, bool ac
             for (int layer = 0; layer < std::min(2, elevation); ++layer)
             {
                 RECT sr = r;
-                OffsetRect(&sr, 0, 2 + layer * 2);
+                OffsetRect(&sr, 0, 1 + layer * 2);
                 InflateRect(&sr, layer, layer);
-                p->brush->SetColor(D2D1::ColorF(0x000000, active ? 0.16f : 0.10f / (layer + 1)));
+                p->brush->SetColor(D2D1::ColorF(0x000000, active ? 0.14f : 0.08f / (layer + 1)));
                 t->FillRoundedRectangle(D2D1::RoundedRect(area(sr), float(radius + layer),
                                                           float(radius + layer)),
                                         p->brush.Get());
             }
         }
-        int baseAlpha = p->usedGpuSurface ? (hovered ? 186 : active ? 196 : 158) : 255;
-        if (p->mat.mode == GlassMode::Clear || p->mat.mode == GlassMode::Transparent)
-            baseAlpha = p->usedGpuSurface ? (hovered ? 128 : active ? 142 : 96) : 225;
-        unsigned topCol = blend(tint, p->mat.rimTop, hovered ? 14 : 6);
-        unsigned botCol = blend(tint, p->mat.bg, 22);
+        int baseAlpha = 255;
+        if (p->usedGpuSurface)
+        {
+            if (p->mat.darkInk)
+                baseAlpha = hovered ? 214 : active ? 228 : 186;
+            else
+                baseAlpha = hovered ? 128 : active ? 152 : 92;
+            if (p->mat.mode == GlassMode::Clear || p->mat.mode == GlassMode::Transparent)
+                baseAlpha = std::max(54, baseAlpha * 68 / 100);
+        }
+        unsigned topCol = blend(tint, p->mat.rimTop, hovered ? 14 : active ? 10 : 6);
+        unsigned botCol = blend(tint, p->mat.bg, 14);
         D2D1_GRADIENT_STOP stops[] = {
             {0.0f, D2D1::ColorF(topCol, baseAlpha / 255.0f)},
-            {1.0f, D2D1::ColorF(botCol, std::max(0, baseAlpha - 14) / 255.0f)}};
+            {1.0f, D2D1::ColorF(botCol, std::max(0, baseAlpha - 12) / 255.0f)}};
         ComPtr<ID2D1GradientStopCollection> cols;
         ComPtr<ID2D1LinearGradientBrush> grad;
         auto rr = D2D1::RoundedRect(area(r), float(radius), float(radius));
@@ -346,16 +365,15 @@ void Canvas::glassCard(RECT r, unsigned tint, int radius, int elevation, bool ac
 
         if (!lite())
         {
-            unsigned rimCol = active ? (p->mat.darkInk ? p->mat.accent : blend(p->mat.cyanGlow, p->mat.violetGlow, 45))
-                                     : p->mat.rimTop;
-            int rimAlpha = active ? 185 : hovered ? 125 : 64;
+            unsigned rimCol = active ? (p->mat.darkInk ? p->mat.accent : p->mat.rimTop) : p->mat.rimTop;
+            int rimAlpha = active ? (p->mat.darkInk ? 132 : 98) : hovered ? 76 : 30;
             if (interactive || active || hovered || p->mat.specular > 0.25f)
             {
                 D2D1_ROUNDED_RECT inset = D2D1::RoundedRect(
                     D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f),
                     std::max(0.0f, float(radius) - 0.5f), std::max(0.0f, float(radius) - 0.5f));
                 p->brush->SetColor(D2D1::ColorF(rimCol, rimAlpha / 255.0f));
-                t->DrawRoundedRectangle(inset, p->brush.Get(), active ? 1.35f : 1.0f);
+                t->DrawRoundedRectangle(inset, p->brush.Get(), active ? 1.15f : 0.75f);
             }
         }
     }
@@ -386,12 +404,12 @@ void Canvas::pill(RECT r, unsigned topCol, unsigned botCol, int radius, int outl
             rect(r, topCol, radius, 0, effAlpha);
         if (outlineAlpha > 0)
         {
-            p->brush->SetColor(D2D1::ColorF(p->mat.rimTop, outlineAlpha / 255.0f));
+            p->brush->SetColor(D2D1::ColorF(p->mat.rimTop, std::min(96, outlineAlpha) / 255.0f));
             t->DrawRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f),
                                   std::max(0.0f, float(radius) - 0.5f),
                                   std::max(0.0f, float(radius) - 0.5f)),
-                p->brush.Get(), 1.0f);
+                p->brush.Get(), 0.75f);
         }
     }
     else
@@ -425,20 +443,23 @@ void Canvas::gradientSlider(RECT r, double frac, unsigned leftCol, unsigned midC
     if (tw < 12 || th < 4)
         return;
     double cl = std::clamp(frac, 0.0, 1.0);
-    int trackH = std::clamp(th / 3, 4, 8);
+    int trackH = std::clamp(th / 3, 5, 7);
     int ty = (r.top + r.bottom - trackH) / 2;
     RECT track{r.left, ty, r.right, ty + trackH};
     int tr = trackH / 2;
-    rect(track, p->mat.line, tr, 0, p->mat.darkInk ? 210 : 180);
+    rect(track, p->mat.line, tr, 0, p->mat.darkInk ? 185 : 140);
 
     int fillW = std::max(trackH, int(std::lround(tw * cl)));
     RECT fillR{r.left, ty, std::min(r.right, r.left + fillW), ty + trackH};
     if (auto t = p->t)
     {
+        unsigned c0 = blend(leftCol, midCol, 35);
+        unsigned c1 = midCol;
+        unsigned c2 = blend(midCol, rightCol, 45);
         D2D1_GRADIENT_STOP stops[] = {
-            {0.0f, D2D1::ColorF(leftCol, 0.96f)},
-            {0.58f, D2D1::ColorF(midCol, 0.96f)},
-            {1.0f, D2D1::ColorF(rightCol, 0.98f)}};
+            {0.0f, D2D1::ColorF(c0, 0.94f)},
+            {0.58f, D2D1::ColorF(c1, 0.96f)},
+            {1.0f, D2D1::ColorF(c2, 0.98f)}};
         ComPtr<ID2D1GradientStopCollection> cols;
         ComPtr<ID2D1LinearGradientBrush> grad;
         if (SUCCEEDED(t->CreateGradientStopCollection(stops, 3, &cols)) &&
@@ -454,11 +475,11 @@ void Canvas::gradientSlider(RECT r, double frac, unsigned leftCol, unsigned midC
     else
         rect(fillR, midCol, tr);
 
-    int kr = std::clamp(th / 2, 6, 9);
+    int kr = std::clamp(th / 2, 6, 8);
     int kx = std::clamp(r.left + fillW, r.left + kr, r.right - kr);
     int ky = (r.top + r.bottom) / 2;
-    radialGlow({kx, ky}, kr * 2, midCol, p->mat.darkInk ? 42 : 70);
-    ellipse({kx - kr, ky - kr, kx + kr, ky + kr}, knobCol, 0, 250);
+    ellipse({kx - kr - 1, ky - kr, kx + kr + 1, ky + kr + 2}, 0x000000, 0, 48);
+    ellipse({kx - kr, ky - kr, kx + kr, ky + kr}, knobCol, 0, 252);
 }
 
 void Canvas::switchPill(RECT r, bool on, unsigned accent, unsigned fg)
@@ -501,7 +522,7 @@ void Canvas::diamond(POINT center, int radius, unsigned coreCol, unsigned glowCo
 {
     if (radius < 2)
         return;
-    radialGlow(center, radius * 3, glowCol, 90);
+    radialGlow(center, radius + std::max(2, radius / 2), glowCol, 34);
     if (auto t = p->t)
     {
         ComPtr<ID2D1Factory> fac;
@@ -672,7 +693,9 @@ void clearIconBitmaps()
 
 void shape(HWND h, int radius, int opacity, GlassShape glassShape)
 {
-    bool useComp = !lite() && !app.cfg.highContrast && !app.cfg.reducedTransparency && glassAvailable();
+    bool isFramed = (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) != 0;
+    bool useComp =
+        !isFramed && !lite() && !app.cfg.highContrast && !app.cfg.reducedTransparency && glassAvailable();
     if (useComp)
     {
         SetWindowRgn(h, nullptr, TRUE);
@@ -694,6 +717,13 @@ void shape(HWND h, int radius, int opacity, GlassShape glassShape)
         if (ex & WS_EX_LAYERED)
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
         return;
+    }
+    if (isFramed)
+    {
+        DWORD pref = 2; // DWMWCP_ROUND
+        DWORD backdropType = (app.cfg.highContrast || app.cfg.reducedTransparency) ? 1 : 2; // DWMSBT_MAINWINDOW
+        DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof pref);
+        DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, sizeof backdropType);
     }
 
     glassDetach(h);

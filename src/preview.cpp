@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "devices.h"
+#include "layers.h"
 #include "notch.h"
 namespace {
 struct View{ HWND window; DWORD pid; wstring caption; HTHUMBNAIL live=nullptr; };
@@ -22,20 +23,21 @@ LRESULT CALLBACK osdProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
         Surface d(h, osdHits);
         unsigned ink = osdTint ? osdTint : d.c.accent;
-        d.rect(1, 1, d.w - 2, d.ht - 2, d.line, 18, 1);
-        d.rect(12, 12, 34, 34, blend(d.c.bg, ink, 20), 17);
+        d.rect(12, 12, 34, 34, blend(d.c.bg, ink, 20), 17, 0, 210);
         d.glyph(12, 12, 34, osdGlyph, 17, ink);
         d.label(56, osdPercent >= 0 ? 9 : 14, d.w - 72, 24, osdText, 13, d.c.fg, true);
         if (osdPercent >= 0)
         {
-            d.rect(56, 36, d.w - 112, 6, d.line, 3);
+            d.rect(56, 36, d.w - 112, 6, d.line, 3, 0, 170);
             if (osdPercent > 0)
-                d.rect(56, 36, std::max(4, (d.w - 112) * std::clamp(osdPercent, 0, 100) / 100), 6, ink, 3);
+                d.rect(56, 36, std::max(4, (d.w - 112) * std::clamp(osdPercent, 0, 100) / 100), 6, ink, 3, 0, 240);
             d.label(d.w - 50, 27, 38, 22, to_wstring(std::clamp(osdPercent, 0, 100)) + L"%", 11, d.muted,
                     true, true);
         }
@@ -48,6 +50,7 @@ LRESULT CALLBACK osdProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             DestroyWindow(h);
         return 0;
     case WM_DESTROY:
+        layerUnregister(h);
         osdWnd = nullptr;
         glassReleaseTransient(h);
         return 0;
@@ -82,10 +85,15 @@ void showOsd(const wchar_t* glyph, const wstring& label, int percent, unsigned t
         int gap = scale(app.cfg.barHeight + app.cfg.margin + 18, dpi);
         int x = a.left + (width(a) - w) / 2;
         int y = app.cfg.edge == 1 ? a.top + gap : a.bottom - ht - gap;
-        osdWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"AuraOSD", L"AuraOSD",
+        DWORD ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if (glassShouldUseNoRedirection())
+            ex |= WS_EX_NOREDIRECTIONBITMAP;
+        osdWnd = CreateWindowExW(ex, L"AuraOSD", L"AuraOSD",
                                  WS_POPUP, x, y, w, ht, nullptr, nullptr, module(), nullptr);
         if (!osdWnd)
             return;
+        layerRegister(osdWnd, LayerBand::Overlay, mon);
+        layerSetState(osdWnd, true, false);
         shape(osdWnd, scale(18, dpi), 96);
         reveal(osdWnd, 96, true);
     }
@@ -96,6 +104,7 @@ void showOsd(const wchar_t* glyph, const wstring& label, int percent, unsigned t
 LRESULT CALLBACK previewProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+    case WM_NCHITTEST:return layerHitTest(h, lp, scale(18, GetDpiForWindow(h)), GlassShape::Rounded);
     case WM_PAINT:{
         Surface d(h,hits);
         if(views.empty()) d.label(10,0,d.w-20,d.ht,title(h),13,d.c.fg,true,true);
@@ -106,8 +115,7 @@ LRESULT CALLBACK previewProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
                 hits.add(i,d.r(x,0,step,d.ht));
                 bool isActive = v.window == app.active;
                 bool isMin = IsIconic(v.window) != FALSE;
-                d.card(x+6,6,step-12,d.ht-12,hits.hover==i?d.fill:isActive?blend(d.tile,d.c.accent,10):d.tile,16);
-                if(isActive)d.rect(x+6,6,step-12,d.ht-12,d.c.accent,16,1,150);
+                d.card(x+6,6,step-12,d.ht-12,hits.hover==i?d.fill:isActive?blend(d.tile,d.c.accent,10):d.tile,16,isActive,hits.hover==i);
                 if(icon)d.g.icon(d.r(x+16,16,20,20),icon.get());
                 d.label(x+43,10,step-90,31,v.caption,12,d.c.fg,true);
                 d.button(100+i,x+step-41,11,29,29,L"\uE711",false,true,11);
@@ -137,6 +145,7 @@ LRESULT CALLBACK previewProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         return 0;
     }
     case WM_DESTROY:
+        layerUnregister(h);
         for(auto& v:views) if(v.live) DwmUnregisterThumbnail(v.live);
         views.clear();icon.reset();hits={};app.tip=nullptr;
         glassReleaseTransient(h);
@@ -152,7 +161,7 @@ void thumbnail(Bar* b,int i){
         auto bat=queryBattery(false);
         slot.title=bat.present?(to_wstring(bat.percent)+L"%  ·  "+bat.statusLabel+(bat.timeLabel.empty()?L"":L"  ·  "+bat.timeLabel)):bat.statusLabel;
     }
-    auto a=work(b->monitor), r=bounds(b->h);
+    auto a = work(b->monitor), winR = bounds(b->h), capR = IsRectEmpty(&b->shown) ? winR : b->shown;
     auto px=[&](int v){return scale(v,b->dpi);};
     int step=px(248);
     if(slot.type==Cell::App&&slot.index>=0&&slot.index<int(app.groups.size())&&app.cfg.preview&&!lite()){
@@ -170,13 +179,16 @@ void thumbnail(Bar* b,int i){
         w = std::max(w, px(320));
     auto pt = cursor();
     int cx = b->hover >= 0 && b->hover < int(b->slots.size())
-                 ? r.left + (b->slots[b->hover].r.left + b->slots[b->hover].r.right) / 2
+                 ? winR.left + (b->slots[b->hover].r.left + b->slots[b->hover].r.right) / 2
                  : pt.x;
-    int x = b->vertical ? (app.cfg.edge == 2 ? r.right + 6 : r.left - w - 6) : cx - w / 2;
-    int y = b->vertical ? pt.y - ht / 2 : (app.cfg.edge == 0 ? r.top - ht - 8 : r.bottom + 8);
+    int liftGap = (app.cfg.zoom && !b->vertical && !lite()) ? px(24) : px(8);
+    int x = b->vertical ? (app.cfg.edge == 2 ? capR.right + px(8) : capR.left - w - px(8)) : cx - w / 2;
+    int y = b->vertical ? pt.y - ht / 2 : (app.cfg.edge == 0 ? capR.top - ht - liftGap : capR.bottom + liftGap);
     auto h=app.tip=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"AuraTip",slot.title.c_str(),WS_POPUP,
         std::clamp<int>(x,a.left,std::max(a.left,a.right-w)),std::clamp<int>(y,a.top,std::max(a.top,a.bottom-ht)),w,ht,nullptr,nullptr,module(),nullptr);
     if(!h){views.clear();icon.reset();return;}
+    layerRegister(h, LayerBand::Preview, b->monitor);
+    layerSetState(h, true, false);
     int offset=0;
     for(auto& v:views){
         SIZE size{};

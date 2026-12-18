@@ -2,6 +2,7 @@
 #include "experience.h"
 #include "hub.h"
 #include "clip.h"
+#include "layers.h"
 #include "search.h"
 #include "notch.h"
 #include "telemetry.h"
@@ -520,7 +521,7 @@ void paintCenter(Surface& d)
             d.label(x + 48, cy, cw - 76, 18, t.name, 13, c.fg, true);
             if (active && (id == 0 || id == 1))
             {
-                d.rect(x + 48, cy + 19, 68, 15, blend(0x34d399, c.bg, 72), 7, 1, 180);
+                d.rect(x + 48, cy + 19, 68, 15, blend(0x34d399, c.bg, 72), 7, 0, 185);
                 d.label(x + 48, cy + 19, 68, 15, L"Connected", 9, 0x34d399, true, true);
             }
             else
@@ -821,12 +822,30 @@ void paintIsland(Surface& d)
         d.label(24, 143, d.w - 48, 28,
                 L"RAM   " + to_wstring(memory.dwMemoryLoad) + L"%      ·      " + s.link, 12, d.muted, true);
 }
+int detailHeightDip(int kind)
+{
+    if (kind == Calendar)
+        return 488;
+    if (kind == Island)
+        return 184;
+    if (kind == Home)
+        return centerHeight();
+    if (kind == Power)
+        return 534;
+    if (kind == Display)
+    {
+        auto displays = enumerateDisplays();
+        return displays.size() > 1 ? 544 : 486;
+    }
+    return 548;
+}
 void resizeCenter(HWND h, int kind, bool initial)
 {
-    auto r = work(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
+    HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    auto r = work(mon);
     int dpi = GetDpiForWindow(h);
     int w = scale(kind == 1 ? 402 : kind == 2 ? 378 : app.cfg.centerWidth, dpi);
-    int ht = scale(kind == 1 ? 484 : kind == 2 ? 184 : kind==Home ? centerHeight():572, dpi);
+    int ht = std::min<int>(height(r) - scale(16, dpi), scale(detailHeightDip(kind), dpi));
     int gap = scale(app.cfg.barHeight + app.cfg.margin + 10, dpi);
     int x = kind == 2 ? r.left + (width(r) - w) / 2 : r.right - w - scale(16, dpi);
     int y = app.cfg.edge == 1 ? r.top + gap : r.bottom - ht - gap;
@@ -834,12 +853,15 @@ void resizeCenter(HWND h, int kind, bool initial)
         x = r.left + gap;
     if (app.cfg.edge == 3)
         x = r.right - w - gap;
-    SetWindowPos(h, HWND_TOPMOST, std::max<int>(r.left, x), std::max<int>(r.top, y), w, ht, SWP_NOACTIVATE);
-    GlassShape fshape = (app.cfg.signatureCurve && !lite() && kind == Home) ? GlassShape::SculptedCrown
-                                                                            : GlassShape::Rounded;
-    shape(h, scale(kind == 2 ? 32 : 22, dpi), lite() ? 100 : 98, fshape);
+    x = std::clamp<int>(x, r.left + scale(8, dpi), std::max<int>(r.left, r.right - w - scale(8, dpi)));
+    y = std::clamp<int>(y, r.top + scale(8, dpi), std::max<int>(r.top, r.bottom - ht - scale(8, dpi)));
+    SetWindowPos(h, nullptr, x, y, w, ht, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    layerRegister(h, kind == Island ? LayerBand::Overlay : LayerBand::Panel, mon);
+    shape(h, scale(kind == 2 ? 32 : 22, dpi), lite() ? 100 : 98, GlassShape::Rounded);
     if (initial)
-        reveal(h,lite()?100:98,!notice.empty());
+        reveal(h, lite() ? 100 : 98, !notice.empty());
+    else
+        layerRestack(mon);
 }
 void action(HWND h, int id, int old)
 {
@@ -1172,18 +1194,18 @@ LRESULT CALLBACK flyProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     switch (msg)
     {
+    case WM_MOUSEACTIVATE:
+        return !notice.empty() ? MA_NOACTIVATE : DefWindowProcW(h, msg, wp, lp);
+    case WM_NCHITTEST:
+        return layerHitTest(h, lp, scale(mode == 2 ? 32 : 22, GetDpiForWindow(h)), GlassShape::Rounded);
     case WM_PAINT: {
-        GlassShape fshape = (app.cfg.signatureCurve && mode == Home && !lite()) ? GlassShape::SculptedCrown
-                                                                                : GlassShape::Rounded;
-        Surface d(h, map, -1, {-1, -1}, fshape);
+        Surface d(h, map, mode == 2 ? 32 : 22, {-1, -1}, GlassShape::Rounded);
         if (mode == 1)
             calendarPaint(d, month);
         else if (mode == 2)
             paintIsland(d);
         else if(mode>=Wifi)paintDetail(d);
         else paintCenter(d);
-        if (fshape == GlassShape::Rounded)
-            d.rect(1, 1, d.w - 2, d.ht - 2, d.line, mode == 2 ? 32 : 22, 1);
         return 0;
     }
     case WM_ERASEBKGND:
@@ -1212,6 +1234,15 @@ LRESULT CALLBACK flyProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         else if (wp == 6 && (!notice.empty() || !inside(bounds(h), cursor())))
             DestroyWindow(h);
+        else if (wp == 7)
+        {
+            KillTimer(h, 7);
+            if (!app.testing && !lite())
+            {
+                checkBrightness();
+                redraw(h);
+            }
+        }
         return 0;
     case WM_POWERBROADCAST:
         queryBattery(mode==Power);
@@ -1287,6 +1318,7 @@ LRESULT CALLBACK flyProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
     case WM_DESTROY:
+        layerUnregister(h);
         if(mode==Home)playCue(Closed);
         wirelessClose();mixerClose();closeDevices();
         notice.clear();
@@ -1349,8 +1381,11 @@ void openFly(int kind)
     editing = false;
     press = -1;
     auto p = cursor();
+    DWORD ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (notice.empty() ? 0 : WS_EX_NOACTIVATE);
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
     auto h = app.fly = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (notice.empty() ? 0 : WS_EX_NOACTIVATE), L"AuraFly",
+        ex, L"AuraFly",
         kind == 1   ? L"Calendar"
         : kind == 2 ? L"Aura Island"
                     : L"Aura Control Center",
@@ -1361,7 +1396,11 @@ void openFly(int kind)
     resizeCenter(h,kind,true);
     if(kind==Home)playCue(Opened);
     if (kind != 1)
+    {
         PostMessageW(h, WM_APP + 88, 0, 0);
+        if (kind == Home || kind == Display)
+            SetTimer(h, 7, 45, nullptr);
+    }
     else
         SetTimer(h, 5, app.cfg.seconds ? 1000 : 60000, nullptr);
     if (kind == 2)

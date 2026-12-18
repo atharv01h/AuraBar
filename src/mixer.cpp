@@ -182,24 +182,24 @@ void soundPaint(Surface& d)
         {
             bool lit = float(bi + 1) / 16.0f <= mp * 1.45f;
             unsigned bc = bi < 10 ? d.mat.cyanGlow : bi < 13 ? d.mat.violetGlow : 0xf43f5e;
-            d.rect(108 + bi * (barW + 3), 206, barW, 8, lit ? bc : d.line, 2, 0, lit ? 235 : 95);
+            d.rect(108 + bi * (barW + 3), 207, barW, 6, lit ? bc : d.line, 2, 0, lit ? 235 : 90);
         }
     }
-    d.button(23, 20, 222, (d.w - 48) / 2, 35, L"Switch output (Win+Ctrl+V)", false, false, 12);
-    d.button(46, (d.w + 8) / 2, 222, (d.w - 48) / 2, 35, L"Sound settings  ↗", false, false, 12);
+    d.button(23, 20, 224, (d.w - 48) / 2, 34, L"Switch output (Win+Ctrl+V)", false, false, 12);
+    d.button(46, (d.w + 8) / 2, 224, (d.w - 48) / 2, 34, L"Sound settings  ↗", false, false, 12);
 
     const wchar_t* tabs[] = {L"Apps", L"Outputs", L"Inputs"};
     int span = (d.w - 134) / 3;
     for (int i = 0; i < 3; ++i)
-        d.button(85 + i, 20 + i * span, 272, span - 6, 33, tabs[i], tab == i, false, 12);
-    d.button(47, d.w - 106, 272, 32, 33, L"\uE72C", false, true, 14);
+        d.button(85 + i, 20 + i * span, 270, span - 6, 32, tabs[i], tab == i, false, 12);
+    d.button(47, d.w - 106, 270, 32, 32, L"\uE72C", false, true, 14);
     if (first)
-        d.button(48, d.w - 70, 272, 24, 33, L"\uE70E", false, true, 12);
+        d.button(48, d.w - 70, 270, 24, 32, L"\uE70E", false, true, 12);
     if (first + 4 < int(tracks.size()))
-        d.button(49, d.w - 44, 272, 24, 33, L"\uE70D", false, true, 12);
+        d.button(49, d.w - 44, 270, 24, 32, L"\uE70D", false, true, 12);
 
     if (tracks.empty())
-        d.label(24, 360, d.w - 48, 44,
+        d.label(24, 355, d.w - 48, 44,
                 tab == 0 ? L"No active application audio sessions" : L"No active devices found", 14, d.muted,
                 false, true);
     for (int i = first; i < std::min(first + 4, int(tracks.size())); i++)
@@ -211,7 +211,7 @@ void soundPaint(Surface& d)
                            : (t.devVol && SUCCEEDED(t.devVol->GetMasterVolumeLevelScalar(&v)) &&
                               SUCCEEDED(t.devVol->GetMute(&mute)));
         if (ok)
-            level(900 + i, 326 + (i - first) * 48, int(round(v * 100)), mute != FALSE,
+            level(900 + i, 316 + (i - first) * 46, int(round(v * 100)), mute != FALSE,
                   t.active ? L"● " + t.name : t.name, t.active);
     }
     if (tab > 0)

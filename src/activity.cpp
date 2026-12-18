@@ -1,6 +1,7 @@
 #include "experience.h"
 #include "devices.h"
 #include "hub.h"
+#include "layers.h"
 #include "notch.h"
 #include <set>
 #include <winrt/Windows.Foundation.h>
@@ -97,8 +98,10 @@ void moveBanners()
         double intro = motionEnabled() ? std::min(1.0, double(GetTickCount64() - b->start) / 180.0) : 1.0;
         double ease = 1.0 - pow(1.0 - intro, 3);
         int slideOffset = int(std::lround((1.0 - ease) * scale(26, dpi))) * (bottom ? 1 : -1);
-        SetWindowPos(b->h, HWND_TOPMOST, x, y + slideOffset, w, height, SWP_NOACTIVATE);
+        SetWindowPos(b->h, nullptr, x, y + slideOffset, w, height,
+                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     }
+    layerRestack();
 }
 LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -126,9 +129,9 @@ LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_PAINT: {
-        Surface d(h, b->hits);
+        Surface d(h, b->hits, 20);
         auto color = d.tone(a.priority ? 4 : a.source);
-        d.rect(14, 15, 40, 40, blend(d.c.bg, color, 19), 18);
+        d.rect(14, 15, 40, 40, blend(d.c.bg, color, 19), 18, 0, 215);
         if (a.icon)
         {
             d.keep.push_back(a.icon);
@@ -141,7 +144,6 @@ LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         d.label(65, 31, 264, 25, a.heading, 15, d.c.fg, true);
         d.label(19, 62, d.w - 38, 26, a.body, 13, d.muted);
         d.button(1, d.w - 44, 10, 32, 30, L"\uE711", false, true, 12);
-        d.rect(1, 1, d.w - 2, d.ht - 2, d.line, 20, 1);
         return 0;
     }
     case WM_LBUTTONUP: {
@@ -152,6 +154,7 @@ LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_DESTROY:
+        layerUnregister(h);
         SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         std::erase_if(stack, [&](auto& v) { return v.get() == b; });
         glassReleaseTransient(h);
@@ -169,17 +172,25 @@ void toast(const Note& a)
         DestroyWindow(stack.front()->h);
     registerClass(L"AuraBanner", bannerProc);
     auto p = cursor();
-    HWND h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-                             L"AuraBanner", L"AuraBar", WS_POPUP, p.x, p.y, 1, 1, nullptr, nullptr,
+    HMONITOR mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    DWORD ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    else
+        ex |= WS_EX_LAYERED;
+    HWND h = CreateWindowExW(ex, L"AuraBanner", L"AuraBar", WS_POPUP, p.x, p.y, 1, 1, nullptr, nullptr,
                              module(), nullptr);
     if (!h)
         return;
+    layerRegister(h, LayerBand::Overlay, mon);
+    layerSetState(h, true, false);
     auto now = GetTickCount64();
     stack.emplace_back(new Banner{h, a, now, now + 1000 * app.cfg.popupTime, {}});
     SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(stack.back().get()));
     moveBanners();
     shape(h, scale(20, GetDpiForWindow(h)), 98);
-    SetLayeredWindowAttributes(h, 0, motionEnabled() ? 0 : 249, LWA_ALPHA);
+    if (!glassIsAttached(h) && (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED))
+        SetLayeredWindowAttributes(h, 0, motionEnabled() ? 0 : 249, LWA_ALPHA);
     ShowWindow(h, SW_SHOWNOACTIVATE);
     SetTimer(h, 1, 16, nullptr);
 }

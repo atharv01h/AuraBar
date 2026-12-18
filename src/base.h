@@ -180,6 +180,8 @@ struct Settings
     int splitDesktop = 0;          // 0=Unified Dock, 1=Signature Split (Search + Center Dock + Status Pill)
     int dockRecycle = 1;           // 0..1 Recycle Bin shortcut on dock
     int gamingAutoPause = 1;       // 0..1 Pause monitoring/animations during fullscreen apps
+    int notchVisibility = 2;       // 0=Always on top, 1=Desktop only, 2=Intelligent, 3=Auto-hide, 4=Reserved space
+    int dockVisibility = 2;        // 0=Always on top, 1=Desktop only, 2=Intelligent, 3=Auto-hide, 4=Reserved space
     wstring portable;
     std::map<wstring, wstring> aliases;
     vector<int> tiles{0, 1, 5, 10, 4, 14};
@@ -255,7 +257,7 @@ struct Canvas
     struct Impl;
     std::unique_ptr<Impl> p;
     Canvas(HWND, Palette, int, int cornerRadius = -1, POINT pointer = {-1, -1},
-           GlassShape glassShape = GlassShape::Rounded);
+           GlassShape glassShape = GlassShape::Rounded, const RECT* activeShapeRectPx = nullptr);
     ~Canvas();
     void rect(RECT, unsigned, int radius = 0, int outline = 0, int alpha = 255);
     void glassCard(RECT, unsigned tint, int radius = 16, int elevation = 1, bool active = false,

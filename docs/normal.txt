@@ -1,5 +1,5 @@
-lite total_WS_KiB=58504 private_commit_KiB=29820 CPU_pct_one_core=0.313 processes=1 tree_WS_KiB=58504
-balanced total_WS_KiB=95652 private_commit_KiB=55160 CPU_pct_one_core=0 processes=1 tree_WS_KiB=95652
-premium total_WS_KiB=77968 private_commit_KiB=41756 CPU_pct_one_core=0 processes=1 tree_WS_KiB=77968
-lean total_WS_KiB=77544 private_commit_KiB=41468 CPU_pct_one_core=0 processes=1 tree_WS_KiB=77544
-widgets total_WS_KiB=78420 private_commit_KiB=44128 CPU_pct_one_core=1.558 processes=1 tree_WS_KiB=78420
+lite total_WS_KiB=64064 private_commit_KiB=29724 CPU_pct_one_core=0.312 processes=1 tree_WS_KiB=64064
+balanced total_WS_KiB=99292 private_commit_KiB=56580 CPU_pct_one_core=0 processes=1 tree_WS_KiB=99292
+premium total_WS_KiB=78828 private_commit_KiB=40420 CPU_pct_one_core=0 processes=1 tree_WS_KiB=78828
+lean total_WS_KiB=78744 private_commit_KiB=47420 CPU_pct_one_core=0 processes=1 tree_WS_KiB=78744
+widgets total_WS_KiB=78976 private_commit_KiB=40884 CPU_pct_one_core=0.312 processes=1 tree_WS_KiB=78976

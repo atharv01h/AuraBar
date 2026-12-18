@@ -1,53 +1,61 @@
+-- Configuring done (0.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: D:/AuraBar/build
+ninja: no work to do.
 Test project D:/AuraBar/build
       Start  1: file_operations
- 1/24 Test  #1: file_operations ..................   Passed    0.23 sec
+ 1/26 Test  #1: file_operations ..................   Passed    0.28 sec
       Start  2: battery
- 2/24 Test  #2: battery ..........................   Passed    0.02 sec
+ 2/26 Test  #2: battery ..........................   Passed    0.03 sec
       Start  3: search_priority
- 3/24 Test  #3: search_priority ..................   Passed    0.02 sec
+ 3/26 Test  #3: search_priority ..................   Passed    0.02 sec
       Start  4: commands_natural
- 4/24 Test  #4: commands_natural .................   Passed    0.02 sec
+ 4/26 Test  #4: commands_natural .................   Passed    0.02 sec
       Start  5: catalog_ranking
- 5/24 Test  #5: catalog_ranking ..................   Passed    0.66 sec
+ 5/26 Test  #5: catalog_ranking ..................   Passed    0.85 sec
       Start  6: scopes
- 6/24 Test  #6: scopes ...........................   Passed    0.34 sec
+ 6/26 Test  #6: scopes ...........................   Passed    0.88 sec
       Start  7: intent
- 7/24 Test  #7: intent ...........................   Passed    0.02 sec
+ 7/26 Test  #7: intent ...........................   Passed    0.02 sec
       Start  8: migration
- 8/24 Test  #8: migration ........................   Passed    0.03 sec
+ 8/26 Test  #8: migration ........................   Passed    0.04 sec
       Start  9: ranking
- 9/24 Test  #9: ranking ..........................   Passed    0.02 sec
+ 9/26 Test  #9: ranking ..........................   Passed    0.02 sec
       Start 10: calculator
-10/24 Test #10: calculator .......................   Passed    0.02 sec
+10/26 Test #10: calculator .......................   Passed    0.02 sec
       Start 11: commands
-11/24 Test #11: commands .........................   Passed    0.02 sec
+11/26 Test #11: commands .........................   Passed    0.02 sec
       Start 12: configuration
-12/24 Test #12: configuration ....................   Passed    0.14 sec
+12/26 Test #12: configuration ....................   Passed    0.18 sec
       Start 13: malformed
-13/24 Test #13: malformed ........................   Passed    0.06 sec
+13/26 Test #13: malformed ........................   Passed    0.08 sec
       Start 14: contrast
-14/24 Test #14: contrast .........................   Passed    0.02 sec
+14/26 Test #14: contrast .........................   Passed    0.02 sec
       Start 15: catalog
-15/24 Test #15: catalog ..........................   Passed    1.45 sec
+15/26 Test #15: catalog ..........................   Passed    1.46 sec
       Start 16: index
-16/24 Test #16: index ............................   Passed    0.11 sec
+16/26 Test #16: index ............................   Passed    0.15 sec
       Start 17: glass_engine
-17/24 Test #17: glass_engine .....................   Passed    0.05 sec
+17/26 Test #17: glass_engine .....................   Passed    0.05 sec
       Start 18: motion_engine
-18/24 Test #18: motion_engine ....................   Passed    0.02 sec
+18/26 Test #18: motion_engine ....................   Passed    0.02 sec
       Start 19: search_clip
-19/24 Test #19: search_clip ......................   Passed    0.02 sec
+19/26 Test #19: search_clip ......................   Passed    0.02 sec
       Start 20: modules_v4
-20/24 Test #20: modules_v4 .......................   Passed    0.03 sec
-      Start 21: encrypted_shelf
-21/24 Test #21: encrypted_shelf ..................   Passed    0.04 sec
-      Start 22: experience
-22/24 Test #22: experience .......................   Passed    1.54 sec
-      Start 23: desktop
-23/24 Test #23: desktop ..........................   Passed    1.50 sec
-      Start 24: recovery_watch
-24/24 Test #24: recovery_watch ...................   Passed    4.76 sec
+20/26 Test #20: modules_v4 .......................   Passed    0.04 sec
+      Start 21: layer_manager
+21/26 Test #21: layer_manager ....................   Passed    0.04 sec
+      Start 22: visibility_v5
+22/26 Test #22: visibility_v5 ....................   Passed    0.05 sec
+      Start 23: encrypted_shelf
+23/26 Test #23: encrypted_shelf ..................   Passed    0.06 sec
+      Start 24: experience
+24/26 Test #24: experience .......................   Passed    1.60 sec
+      Start 25: desktop
+25/26 Test #25: desktop ..........................   Passed    1.59 sec
+      Start 26: recovery_watch
+26/26 Test #26: recovery_watch ...................   Passed    4.91 sec
 
-100% tests passed, 0 tests failed out of 24
+100% tests passed, 0 tests failed out of 26
 
-Total Test time (real) =  11.16 sec
+Total Test time (real) =  12.49 sec

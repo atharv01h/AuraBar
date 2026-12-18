@@ -36,4 +36,5 @@ void notchNotifyDevice(const wstring& title, const wstring& detail);
 void notchSetMode(NotchMode mode);
 NotchMode notchMode();
 HWND primaryNotchHandle();
+int notchClearanceHalfDip(HMONITOR mon = nullptr);
 void notchShutdownWatchers();

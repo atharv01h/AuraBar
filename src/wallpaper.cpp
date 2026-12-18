@@ -181,14 +181,13 @@ const WallpaperRegion* wallpaperForMonitor(HMONITOR mon)
     if (!mon)
         mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
 
-    ULONGLONG now = GetTickCount64();
-    if (auto ct = lastChecked.find(mon); ct != lastChecked.end() && now - ct->second < 5000)
-    {
-        auto it = monitorRegions.find(mon);
-        return (it != monitorRegions.end() && it->second.valid) ? &it->second : nullptr;
-    }
+    // Event-driven cache: only re-query on SPI_SETDESKWALLPAPER / WM_DISPLAYCHANGE (invalidateWallpapers()).
+    if (auto it = monitorRegions.find(mon); it != monitorRegions.end() && it->second.valid)
+        return &it->second;
+    if (lastChecked.count(mon))
+        return nullptr;
 
-    lastChecked[mon] = now;
+    lastChecked[mon] = GetTickCount64();
     vector<MonPair> list;
     EnumDisplayMonitors(nullptr, nullptr, enumMonProc, reinterpret_cast<LPARAM>(&list));
     RECT monRect{};

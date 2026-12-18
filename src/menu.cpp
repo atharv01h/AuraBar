@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "layers.h"
 namespace
 {
 struct Row
@@ -14,26 +15,25 @@ struct Popup
     int result = 0;
     void paint(HWND h)
     {
-        Surface d(h, hits);
+        Surface d(h, hits, 14);
         int y = 8;
-        d.rect(1, 1, d.w - 2, d.ht - 2, d.line, 14, 1);
         for (int i = 0; i < int(list.size()); ++i)
         {
             auto& row = list[i];
             if (!row.id)
             {
-                d.rect(18, y + 4, d.w - 36, 1, d.line);
+                d.rect(18, y + 4, d.w - 36, 1, d.line, 0, 0, 140);
                 y += 10;
                 continue;
             }
-            d.hit.add(i, d.r(7, y, d.w - 14, 36));
+            d.hit.add(i, d.r(7, y, d.w - 14, 34));
             bool active = i == hits.hover;
             if (active)
-                d.rect(7, y, d.w - 14, 36, d.fill, 10);
+                d.rect(7, y, d.w - 14, 34, d.fill, 10, 0, 195);
             if (row.checked || active)
-                d.glyph(11, y + 6, 24, row.checked ? L"\uE73E" : L"\uE76C", 12, d.c.accent);
-            d.label(40, y, d.w - 53, 36, row.text, 14, active ? d.c.accent : d.c.fg, active);
-            y += 36;
+                d.glyph(11, y + 5, 24, row.checked ? L"\uE73E" : L"\uE76C", 12, d.c.accent);
+            d.label(40, y, d.w - 53, 34, row.text, 13, active ? d.c.accent : d.c.fg, active);
+            y += 34;
         }
     }
 };
@@ -120,16 +120,19 @@ int Menu::show(HWND owner, POINT* anchor)
         if (at != wstring::npos)
             str.erase(at, 1);
         p.list.push_back({id, str, !!(state & MF_CHECKED)});
-        ht += id ? 36 : 10;
+        ht += id ? 34 : 10;
     }
     auto r = work(MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST));
     registerClass(L"Aura.Menu", menuProc);
-    auto window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"Aura.Menu", L"AuraBar menu", WS_POPUP,
+    DWORD ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    auto window = CreateWindowExW(ex, L"Aura.Menu", L"AuraBar menu", WS_POPUP,
                                   pos.x, pos.y, 1, 1, owner, nullptr, module(), &p);
     if (!window)
         return fallback();
     auto dpi = GetDpiForWindow(window);
-    int w = scale(308, dpi);
+    int w = scale(292, dpi);
     ht = scale(ht, dpi);
     if (ht > height(r) || w > width(r))
     {
@@ -137,10 +140,12 @@ int Menu::show(HWND owner, POINT* anchor)
         return fallback();
     }
     app.popup = window;
+    layerRegister(window, LayerBand::Overlay, MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST));
+    layerSetState(window, true, false);
     int yPos = (anchor || pos.y < r.top + ht + 16) ? std::clamp<int>(pos.y + 4, r.top, r.bottom - ht)
                                                  : std::clamp<int>(pos.y - ht, r.top, r.bottom - ht);
-    SetWindowPos(window, HWND_TOPMOST, std::clamp<int>(pos.x - (anchor ? 0 : 12), r.left, r.right - w),
-                 yPos, w, ht, SWP_NOACTIVATE);
+    SetWindowPos(window, nullptr, std::clamp<int>(pos.x - (anchor ? 0 : 12), r.left, r.right - w),
+                 yPos, w, ht, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     shape(window, scale(14, dpi), 100);
     reveal(window);
     SetFocus(window);
@@ -167,6 +172,7 @@ int Menu::show(HWND owner, POINT* anchor)
         DispatchMessageW(&msg);
     }
     app.popup = nullptr;
+    layerUnregister(window);
     glassReleaseTransient(window);
     if (owner == app.panel && IsWindow(owner))
         SetFocus(FindWindowExW(owner, nullptr, L"Edit", nullptr));

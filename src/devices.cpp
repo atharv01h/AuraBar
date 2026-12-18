@@ -427,7 +427,7 @@ void readDevices(HWND h, bool media)
     if (!media)
     {
         radios(target, id);
-        audioOpen(state, true);
+        audioOpen(state, false);
         audioRead(state);
     }
     redraw(h);
@@ -438,7 +438,9 @@ void pollAudio()
 }
 void checkBrightness()
 {
-    state.brightness = currentLight();
+    int b = currentLight();
+    if (b >= 0 || state.brightness < 0)
+        state.brightness = b;
 }
 void toggleRadio(HWND h, bool wifiRequest)
 {

@@ -431,6 +431,20 @@ void wirelessPaint(Surface& d,int mode){
     d.button(1102,104,76,w-232,36,wifi?L"Auto-join new networks":nearby?L"Nearby devices":L"Paired devices",wifi?automatic:nearby,false,12);
     d.button(1101,w-120,76,100,36,(busy||(!wifi&&nearby&&watchPending>0))?L"Scanning…":L"Refresh");
     d.label(23,118,w-46,31,scanState,13,d.muted);
+    if (!busy && rows.empty())
+    {
+        d.card(20, 162, w - 40, 136, d.tile, 16);
+        d.glyph(w / 2 - 22, 180, 44, wifi ? L"\uE701" : L"\uE702", 26, d.c.accent);
+        d.label(32, 226, w - 64, 24,
+                wifi ? L"No wireless networks listed" : (nearby ? L"No nearby Bluetooth devices found" : L"No paired Bluetooth devices"),
+                14, d.c.fg, true, true);
+        d.label(32, 252, w - 64, 20,
+                wifi ? L"Check Wi-Fi radio above or open Windows Network settings."
+                     : L"Switch to Nearby devices above or open Windows Bluetooth settings.",
+                11, d.muted, false, true);
+        if (!wifi)
+            d.button(40, w / 2 - 96, 312, 192, 34, L"Bluetooth settings  ↗", false, false, 12);
+    }
     if (!busy)
         for (int i = rowOffset; i < std::min(int(rows.size()), rowOffset + 5); i++)
         {

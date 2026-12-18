@@ -2,6 +2,7 @@
 #include "search.h"
 #include "hub.h"
 #include "glass.h"
+#include "layers.h"
 #include "notch.h"
 #include "clip.h"
 #include "telemetry.h"
@@ -114,6 +115,7 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     {
         trayIcon(true);
         restore();
+        invalidateWallpapers();
         SetTimer(h, timerMonitor, 500, nullptr);
         return 0;
     }
@@ -149,6 +151,17 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             showStudio();
         return 0;
     case WM_SETTINGCHANGE:
+        if (wp == SPI_SETDESKWALLPAPER)
+        {
+            invalidateWallpapers();
+            if (!app.quitting)
+            {
+                if (app.cfg.theme == 10 && !lite())
+                    wallpaperColor = wallpaper();
+                applyVisuals();
+            }
+            return 0;
+        }
         if (wp == SPI_SETWORKAREA)
         {
             if (!app.quitting)
@@ -157,6 +170,9 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         [[fallthrough]];
     case WM_DISPLAYCHANGE:
+        invalidateWallpapers();
+        SetTimer(h, timerMonitor, 220, nullptr);
+        return 0;
     case WM_DWMCOLORIZATIONCOLORCHANGED:
     case monitorMsg:
         SetTimer(h, timerMonitor, 220, nullptr);
@@ -198,6 +214,11 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         redrawNotches();
         return 0;
     case WM_POWERBROADCAST:
+        if (wp == PBT_APMSUSPEND)
+        {
+            clearBanners();
+            return TRUE;
+        }
         if (wp == PBT_APMPOWERSTATUSCHANGE || wp == PBT_POWERSETTINGCHANGE)
         {
             powerUpdate(true);
@@ -211,15 +232,22 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)
         {
             powerUpdate(false);
-            clockTick();checkTimers();
-            SetTimer(h, timerMonitor, 500, nullptr);
+            clockTick();
+            checkTimers();
+            invalidateWallpapers();
+            SetTimer(h, timerMonitor, 400, nullptr);
         }
         return TRUE;
     case WM_WTSSESSION_CHANGE:
         if (wp == WTS_SESSION_LOCK || wp == WTS_SESSION_UNLOCK)
         {
-            app.locked = wp == WTS_SESSION_LOCK;if(app.locked)clearBanners();
+            app.locked = wp == WTS_SESSION_LOCK;
+            if (app.locked)
+                clearBanners();
             refresh();
+            layerRestack();
+            if (!app.locked)
+                SetTimer(h, timerMonitor, 250, nullptr);
         }
         return 0;
     case WM_TIMECHANGE:
@@ -323,9 +351,15 @@ BOOL CALLBACK display(HMONITOR m, HDC, LPRECT, LPARAM)
     auto b = std::make_unique<Bar>();
     b->monitor = m;
     auto r = mi.rcWork;
-    if (CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"AuraBar.View", L"AuraBar",
-                        WS_POPUP, r.left, r.top, 1, 1, nullptr, nullptr, module(), b.get()))
+    DWORD ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    if (HWND h = CreateWindowExW(ex, L"AuraBar.View", L"AuraBar", WS_POPUP, r.left, r.top, 1, 1,
+                                 nullptr, nullptr, module(), b.get()))
+    {
+        layerRegister(h, LayerBand::Dock, m);
         app.bars.push_back(std::move(b));
+    }
     return TRUE;
 }
 void clearBars()
@@ -333,6 +367,7 @@ void clearBars()
     thumbnail(nullptr, -1);
     for (auto& b : app.bars)
     {
+        layerUnregister(b->h);
         releaseEdge(b->h);
         DestroyWindow(b->h);
     }
@@ -372,6 +407,29 @@ void registerClass(const wchar_t* name, WNDPROC proc, HBRUSH bg)
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
 }
+static bool g_topoValid = false;
+static bool g_lastNoRedir = false, g_lastAllMon = false, g_lastNotchMon = false;
+static bool g_lastMenuBar = false, g_lastNotch = false;
+
+static void syncRuntimeServices()
+{
+    registerSearch();
+    KillTimer(app.main, timerStats);
+    auto& s = app.cfg;
+    static bool watching = false;
+    bool requested = (s.tray && !lite()) || s.island;
+    if (requested != watching)
+    {
+        watchNetwork(requested ? app.main : nullptr);
+        watching = requested;
+    }
+    updateStats();
+    if (s.cpu || s.network || s.ram || s.battery)
+        SetTimer(app.main, timerStats, lite() ? 6000 : 2500, nullptr);
+    startAmbientDevices(app.main);
+    clipSyncListener(app.main);
+}
+
 void monitors()
 {
     if (app.menu)
@@ -395,28 +453,64 @@ void monitors()
     for (auto& b : app.bars)
         updateEdge(*b);
     refresh();
+    g_topoValid = true;
+    g_lastNoRedir = glassShouldUseNoRedirection();
+    g_lastAllMon = app.cfg.allMonitors != 0;
+    g_lastNotchMon = app.cfg.notchMonitors != 0;
+    g_lastMenuBar = app.cfg.menuBar != 0;
+    g_lastNotch = app.cfg.notch != 0;
 }
+
+void applyVisuals()
+{
+    auto& s = app.cfg;
+    bool curNoRedir = glassShouldUseNoRedirection();
+    bool needRebuild = !g_topoValid || app.bars.empty() || curNoRedir != g_lastNoRedir ||
+                       bool(s.allMonitors) != g_lastAllMon || bool(s.notchMonitors) != g_lastNotchMon ||
+                       bool(s.menuBar) != g_lastMenuBar || bool(s.notch) != g_lastNotch;
+    if (needRebuild)
+    {
+        monitors();
+        syncRuntimeServices();
+        clockTick();
+        return;
+    }
+    syncTheme();
+    if (s.theme == 10 && !lite())
+    {
+        if (!wallpaperColor)
+            wallpaperColor = wallpaper();
+    }
+    else
+        wallpaperColor.reset();
+    syncRuntimeServices();
+    for (auto& b : app.bars)
+    {
+        releaseEdge(b->h);
+        updateEdge(*b);
+        b->layout();
+    }
+    for (auto mb : app.menuBars)
+        if (mb && IsWindow(mb))
+            redraw(mb);
+    redrawNotches();
+    refresh();
+    if (app.fly && IsWindow(app.fly))
+        redraw(app.fly);
+    if (app.panel && IsWindow(app.panel))
+        redraw(app.panel);
+    if (app.studio && IsWindow(app.studio))
+        redraw(app.studio);
+    clockTick();
+}
+
 void apply()
 {
     if (app.fly)
         DestroyWindow(app.fly);
     if (app.panel)
         DestroyWindow(app.panel);
-    registerSearch();
-    KillTimer(app.main, timerStats);
-    auto& s = app.cfg;
-    static bool watching = false;
-    bool requested = (s.tray && !lite()) || s.island;
-    if (requested != watching)
-    {
-        watchNetwork(requested ? app.main : nullptr);
-        watching = requested;
-    }
-    updateStats();
-    if (s.cpu || s.network || s.ram || s.battery)
-        SetTimer(app.main, timerStats, lite() ? 6000 : 2500, nullptr);
-    startAmbientDevices(app.main);
-    clipSyncListener(app.main);
+    syncRuntimeServices();
     monitors();
     clockTick();
 }
@@ -559,6 +653,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR raw, int)
         UnregisterHotKey(app.main, 3);
     }
     DestroyWindow(app.main);
+    layerShutdown();
     glassShutdownThread();
     if (mutex)
         CloseHandle(mutex);

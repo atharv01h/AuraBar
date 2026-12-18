@@ -107,6 +107,7 @@ void redrawMenuBars();
 void suppressMenuBars(HWND fg, bool locked);
 int menuBarHeightPx(HMONITOR mon);
 bool anyBarSuppressed();
+void applyVisuals();
 constexpr UINT refreshMsg = WM_APP + 1, readyMsg = WM_APP + 2, shellMsg = WM_APP + 3, notifyMsg = WM_APP + 4,
                monitorMsg = WM_APP + 5;
 constexpr UINT timerRefresh = 11, timerMonitor = 12, timerStats = 13, timerClock = 14;

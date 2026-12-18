@@ -147,13 +147,14 @@ void audioOpen(DeviceState& state, bool readBrightness)
     {
         try
         {
-            state.brightness = readLight();
-            if (state.brightness < 0)
-                state.brightness = readDdcci();
+            int b = readLight();
+            if (b < 0)
+                b = readDdcci();
+            if (b >= 0 || state.brightness < 0)
+                state.brightness = b;
         }
         catch (...)
         {
-            state.brightness = -1;
         }
     }
 }

@@ -2,6 +2,7 @@
 
 #include "app.h"
 #include "hub.h"
+#include "layers.h"
 #include "notch.h"
 #include <appmodel.h>
 #include <propkey.h>
@@ -57,7 +58,7 @@ BOOL CALLBACK collect(HWND w, LPARAM data)
     DWORD cloak = 0;
     DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloak, sizeof cloak);
     auto name = title(w);
-    if (cloak || name.empty())
+    if (cloak || name.empty() || !isWindowOnCurrentVirtualDesktop(w))
         return TRUE;
     auto p = process(pid);
     if (p.aid.empty() && (!lite() || !app.apps.empty()))
@@ -121,7 +122,9 @@ static Icon iconFromBitmap(HBITMAP bmp)
         DeleteObject(bmp);
         return {};
     }
-    HBITMAP mask = CreateBitmap(bm.bmWidth, bm.bmHeight, 1, 1, nullptr);
+    const size_t stride = ((size_t(bm.bmWidth) + 15) / 16) * 2;
+    std::vector<BYTE> maskBits(stride * size_t(bm.bmHeight), 0);
+    HBITMAP mask = CreateBitmap(bm.bmWidth, bm.bmHeight, 1, 1, maskBits.data());
     ICONINFO ii{TRUE, 0, 0, mask, bmp};
     HICON hi = mask ? CreateIconIndirect(&ii) : nullptr;
     if (mask)
@@ -207,7 +210,8 @@ Icon itemThumbnail(const Item& item)
 void startEvents()
 {
     for (DWORD e : {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND,
-                    EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE,
+                    EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_SHOW,
+                    EVENT_OBJECT_HIDE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE,
                     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED})
     {
         if (auto h = SetWinEventHook(e, e, nullptr, changed, 0, 0,
@@ -290,20 +294,25 @@ void refresh()
     GetWindowThreadProcessId(h, &pid);
     if (h && pid != GetCurrentProcessId() && !(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
         app.activeExternal = (h == GetShellWindow()) ? nullptr : h;
-    auto r = bounds(h);
+    bool secureDesktop = isSecureDesktopActive();
     for (auto& b : app.bars)
     {
-        auto m = work(b->monitor, true);
-        bool full = app.cfg.fullscreen && h && h != GetShellWindow() && pid != GetCurrentProcessId() &&
-                    !IsIconic(h) && r.left <= m.left && r.top <= m.top && r.right >= m.right &&
-                    r.bottom >= m.bottom && !(GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION);
-        b->suppressed = app.locked || full;
+        RECT dockTarget = IsRectEmpty(&b->shown) ? work(b->monitor, false) : b->shown;
+        auto snap = captureMonitorSnapshot(b->monitor, dockTarget, b->hover >= 0,
+                                           b->hover >= 0 || app.popup != nullptr || app.fly != nullptr,
+                                           app.cfg.fullscreen != 0);
+        snap.sessionLocked = app.locked;
+        snap.secureDesktop = secureDesktop;
+        auto placement = evaluateVisibility(VisibilityMode(std::clamp(app.cfg.dockVisibility, 0, 4)), snap);
+        b->suppressed = (placement == LayerPlacement::Hidden);
+        layerSetState(b->h, placement != LayerPlacement::Hidden, placement == LayerPlacement::Bottom);
         b->layout();
     }
-    suppressMenuBars(h, app.locked);
+    suppressMenuBars(h, app.locked || secureDesktop);
     redrawMenuBars();
-    suppressNotches(h, app.locked);
+    suppressNotches(h, app.locked || secureDesktop);
     redrawNotches();
+    layerRestack();
 }
 void pin(const Item& item)
 {

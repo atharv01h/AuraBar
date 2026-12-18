@@ -50,6 +50,7 @@ struct Studio
 {
     int page = 13, dpi = 96;
     HFONT font = nullptr;
+    HFONT iconFont = nullptr;
     Settings saved;
     vector<Settings> undo;
     vector<HWND> controls;
@@ -159,7 +160,7 @@ struct Studio
         {
             const wchar_t* nfLabels[] = {L"Media",     L"Charging", L"OSD",     L"Timers",   L"Calendar",
                                          L"Downloads", L"Privacy",  L"AuraDrop", L"CPU/RAM", L"Clipboard"};
-            int cy = 328;
+            int cy = std::max(354, y + 34);
             for (int k = 0; k < 10; ++k)
             {
                 int col = k % 3, row = k / 3;
@@ -263,6 +264,15 @@ struct Studio
         build();
     }
 
+    static unsigned studioPaneBg(const GlassMaterial& mat) { return mat.bg; }
+    static unsigned studioSidebarBg(const GlassMaterial& mat)
+    {
+        return mat.darkInk ? blend(mat.bg, 0xe8eef6, 48) : blend(mat.bg, 0x050811, 24);
+    }
+    static unsigned studioRowBg(const GlassMaterial& mat)
+    {
+        return blend(mat.bg, mat.fg, mat.darkInk ? 5 : 6);
+    }
     void paint()
     {
         auto c = palette(app.cfg);
@@ -279,7 +289,8 @@ struct Studio
             g.label(box(px(x), px(y), px(w), px(30)), s, px(size), color ? color : c.fg, center, false, bold);
         };
         auto muted = mat.muted;
-        g.rect(box(0, 0, px(204), px(615)), blend(c.bg, 0, 12));
+        g.rect(box(0, 0, px(820), px(615)), studioPaneBg(mat));
+        g.rect(box(0, 0, px(204), px(615)), studioSidebarBg(mat));
         g.line({px(204), 0}, {px(204), px(615)}, mat.line, 1, 140);
         g.icon(box(px(18), px(17), px(34), px(34)), LoadIconW(module(), MAKEINTRESOURCEW(1)));
         text(60, 18, 134, L"Aura Studio", 17, true);
@@ -292,14 +303,15 @@ struct Studio
              13, false, muted);
 
         int step = rowStride();
-        int rowH = step <= 36 ? 30 : 34;
+        int rowH = step <= 31 ? 26 : step <= 36 ? 30 : 34;
+        unsigned rowCol = studioRowBg(mat);
         int y = 104;
         for (size_t i = 0; i < settingsSchema.size(); ++i)
         {
             const auto& o = settingsSchema[i];
             if (o.page != page)
                 continue;
-            g.glassCard(box(px(222), px(y - 3), px(574), px(rowH + 4)), mat.cardBg, px(12), 0, false, false, false);
+            g.rect(box(px(222), px(y - 3), px(574), px(rowH + 4)), rowCol, px(11), 0, 255);
             text(238, y + (rowH - 28) / 2, 250, o.title, 13, true);
             y += step;
         }
@@ -342,7 +354,8 @@ struct Studio
 
         if (page == 16)
         {
-            text(226, 296, 540, L"Active AuraNotch Capabilities", 14, true);
+            int hdrY = notchChips.empty() ? 328 : (notchChips.front().boxDip.top - 26);
+            text(226, hdrY, 540, L"Active AuraNotch Capabilities", 14, true);
             const wchar_t* nfLabels[] = {L"Media & Eq", L"Charging",  L"OSD Bars", L"Timer/Watch", L"Calendar",
                                          L"Downloads",  L"Mic & Cam", L"AuraDrop", L"CPU / RAM",   L"Clipboard"};
             for (size_t k = 0; k < notchChips.size(); ++k)
@@ -381,7 +394,7 @@ struct Studio
         }
         if (page == 6)
         {
-            const wchar_t* profNames[] = {L"Battery Saver", L"Performance", L"Balanced", L"Ultra"};
+            const wchar_t* profNames[] = {L"Efficiency", L"Balanced (Low Power)", L"Balanced", L"Ultra Premium"};
             int rec = recommendProfile();
             g.glassCard(box(px(222), px(304), px(574), px(170)), mat.cardBg, px(14), 0);
             text(238, 314, 540,
@@ -459,50 +472,50 @@ struct Studio
         };
         auto r = d.rcItem;
         bool on = (d.itemState & ODS_SELECTED) != 0;
+        unsigned sideBg = studioSidebarBg(mat);
+        unsigned rowCol = studioRowBg(mat);
+        unsigned paneBg = studioPaneBg(mat);
         if (d.CtlType == ODT_LISTBOX && d.itemID < std::size(order))
         {
             int n = order[d.itemID];
-            fill(r, blend(c.bg, 0, 12));
+            fill(r, sideBg);
             if (on)
-                fill(r, blend(c.bg, c.accent, 22), 10);
+                fill(r, blend(sideBg, c.accent, mat.darkInk ? 18 : 22), 9);
             r.left += px(14);
-            auto f = CreateFontW(-px(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
-                                 L"Segoe Fluent Icons");
-            SelectObject(dc, f);
+            SelectObject(dc, iconFont ? iconFont : font);
             label(r, symbols[n], on ? c.accent : c.fg);
             SelectObject(dc, font);
-            DeleteObject(f);
-            r.left += px(28);
+            r.left += px(26);
             label(r, pages[n], on ? c.accent : c.fg);
         }
         else if (d.CtlType == ODT_COMBOBOX && d.itemID != UINT(-1))
         {
             wchar_t txt[128]{};
             SendMessageW(d.hwndItem, CB_GETLBTEXT, d.itemID, LPARAM(txt));
-            fill(r, blend(c.bg, on ? c.accent : c.fg, on ? 22 : 10));
+            fill(r, blend(paneBg, on ? c.accent : c.fg, on ? 22 : 8));
             r.left += px(9);
             label(r, txt, c.fg);
         }
         else if (d.CtlType == ODT_BUTTON)
         {
-            fill(r, c.bg);
-            if (d.CtlID >= 600 && d.CtlID < 600 + std::size(settingsSchema))
+            bool isToggle = d.CtlID >= 600 && d.CtlID < 600 + std::size(settingsSchema);
+            fill(r, isToggle ? rowCol : paneBg);
+            if (isToggle)
             {
                 auto& o = settingsSchema[d.CtlID - 600];
                 bool enabled = app.cfg.*o.field != 0;
-                fill(r, mat.cardBg);
                 label(box(px(4), 0, px(42), height(r)), enabled ? L"On" : L"Off", enabled ? c.accent : c.fg, true);
-                int pillH = std::min(px(22), height(r) - px(6));
+                int pillH = std::min(px(22), height(r) - px(4));
                 int py0 = (height(r) - pillH) / 2;
-                fill(box(px(52), py0, px(46), pillH), enabled ? c.accent : blend(c.bg, c.fg, 30), 11);
+                fill(box(px(52), py0, px(46), pillH), enabled ? c.accent : blend(rowCol, c.fg, 26), 11);
                 fill(box(px(enabled ? 78 : 55), py0 + px(3), pillH - px(6), pillH - px(6)),
-                     enabled ? c.bg : 0xffffff, 9);
+                     enabled ? (colorLuminance(c.accent) > 0.45 ? 0x0a0e1a : 0xffffff) : 0xffffff, 9);
             }
             else if (d.CtlID >= 400 && d.CtlID < 415)
             {
                 int n = d.CtlID - 400;
                 auto t = themes[n];
-                fill(r, app.cfg.theme == n ? c.accent : blend(c.end, c.fg, 18), 12);
+                fill(r, app.cfg.theme == n ? c.accent : blend(paneBg, c.fg, 14), 12);
                 InflateRect(&r, -px(2), -px(2));
                 fill(r, t.bg, 11);
                 fill(box(px(13), px(12), px(155), px(17)), blend(t.end, t.fg, 14), t.curve / 2);
@@ -519,10 +532,10 @@ struct Studio
             {
                 bool primary = d.CtlID == IDOK;
                 bool active = (d.itemState & ODS_SELECTED) != 0;
-                fill(r, primary ? c.accent : blend(mat.cardBg, c.fg, active ? 18 : 8), 10);
+                fill(r, primary ? c.accent : blend(rowCol, c.fg, active ? 16 : 6), 10);
                 label(r, title(d.hwndItem),
-                      primary                        ? c.bg
-                      : (d.itemState & ODS_DISABLED) ? blend(c.fg, c.end, 50)
+                      primary                        ? (colorLuminance(c.accent) > 0.45 ? 0x0a0e1a : 0xffffff)
+                      : (d.itemState & ODS_DISABLED) ? mat.muted
                                                      : c.fg,
                       true);
             }
@@ -547,7 +560,7 @@ struct Studio
             if (rec)
                 record();
             app.cfg.*o.field = next;
-            apply();
+            applyVisuals();
             EnableWindow(GetDlgItem(app.studio, 4), TRUE);
             redraw(app.studio);
         }
@@ -575,7 +588,7 @@ struct Studio
                 {
                     record();
                     app.cfg.*o.field = seg.value;
-                    apply();
+                    applyVisuals();
                     EnableWindow(GetDlgItem(app.studio, 4), TRUE);
                     redraw(app.studio);
                 }
@@ -588,7 +601,7 @@ struct Studio
             {
                 record();
                 app.cfg.notchFeatures ^= (1 << ch.id);
-                apply();
+                applyVisuals();
                 EnableWindow(GetDlgItem(app.studio, 4), TRUE);
                 redraw(app.studio);
                 return true;
@@ -655,7 +668,7 @@ struct Studio
             record();
             app.cfg.*o.field = !(app.cfg.*o.field);
             SetWindowTextW(control, app.cfg.*o.field ? L"On" : L"Off");
-            apply();
+            applyVisuals();
             redraw(control);
             EnableWindow(GetDlgItem(app.studio, 4), TRUE);
             return;
@@ -665,7 +678,7 @@ struct Studio
             record();
             app.cfg.syncTheme = 0;
             app.cfg.theme = id - 400;
-            apply();
+            applyVisuals();
             darkTitle(app.studio);
             for (auto child : controls)
                 redraw(child);
@@ -737,7 +750,7 @@ struct Studio
                 return;
             record();
             app.cfg.*o.field = value;
-            apply();
+            applyVisuals();
             redraw(app.studio);
             redraw(nav);
             EnableWindow(GetDlgItem(app.studio, 4), TRUE);
@@ -867,7 +880,7 @@ LRESULT CALLBACK studioProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         reinterpret_cast<MEASUREITEMSTRUCT*>(lp)->itemHeight = s.px(28);
         return TRUE;
     case WM_CTLCOLORLISTBOX: {
-        auto col = blend(resolveGlass(app.cfg).bg, 0, 12);
+        auto col = Studio::studioSidebarBg(resolveGlass(app.cfg));
         SetBkColor(HDC(wp), rgb(col));
         SetDCBrushColor(HDC(wp), rgb(col));
         return LRESULT(GetStockObject(DC_BRUSH));
@@ -883,6 +896,7 @@ LRESULT CALLBACK studioProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         DeleteObject(s.font);
+        DeleteObject(s.iconFont);
         s = Studio{};
         app.studio = nullptr;
         glassReleaseTransient(h);
@@ -917,9 +931,11 @@ void showStudio()
                  width(r), height(r), SWP_NOZORDER);
     s.font = CreateFontW(-s.px(14), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
                          L"Segoe UI");
+    s.iconFont = CreateFontW(-s.px(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                             L"Segoe Fluent Icons");
     s.nav = s.add(L"LISTBOX", L"", 10, 68, 184, 512, 90,
                   LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT);
-    SendMessageW(s.nav, LB_SETITEMHEIGHT, 0, s.px(30));
+    SendMessageW(s.nav, LB_SETITEMHEIGHT, 0, s.px(29));
     for (auto n : order)
         SendMessageW(s.nav, LB_ADDSTRING, 0, LPARAM(pages[n]));
     SendMessageW(s.nav, LB_SETCURSEL, 0, 0);

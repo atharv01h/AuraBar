@@ -3,13 +3,16 @@
 #include "devices.h"
 #include "experience.h"
 #include "hub.h"
+#include "layers.h"
 #include "motion.h"
 #include "telemetry.h"
 #include "ui.h"
 #include <shlobj.h>
 #include <shellapi.h>
+#include <oleidl.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 
 namespace
@@ -18,6 +21,7 @@ constexpr UINT kAnimTimer = 50;
 constexpr UINT kAudioTimer = 51;
 constexpr UINT kPeekTimer = 52;
 constexpr UINT kExpandPollTimer = 53;
+constexpr UINT kDragLeaveTimer = 54;
 constexpr UINT kPrivacyNotifyMsg = WM_APP + 96;
 
 enum NotchTab
@@ -28,6 +32,16 @@ enum NotchTab
     TabClip = 3,
     TabSystem = 4,
     TabAlerts = 5
+};
+
+enum class NotchActivityState
+{
+    Idle = 0,
+    Hover = 1,
+    Peek = 2,
+    Expanded = 3,
+    FileDrag = 4,
+    FullscreenHidden = 5
 };
 
 struct PrivacySnapshot
@@ -64,11 +78,22 @@ struct NotchWnd
     HitMap hits;
     POINT pointer{-1, -1};
     bool hovered = false;
+    bool dragOver = false;
+    bool dragAutoOpened = false;
     bool suppressed = false;
     bool settled = true;
-    motion::Spring wSpr{204.0};
+    bool dropRegistered = false;
+    LayerPlacement placement = LayerPlacement::TopmostVisible;
+    motion::Spring wSpr{168.0};
     motion::Spring hSpr{28.0};
+    motion::Spring ySpr{0.0};
+    motion::Spring radSpr{15.0};
     motion::Clock clk;
+    RECT hostScreenPx{};
+    RECT targetScreenPx{};
+    RECT activeClientPx{};
+    int curRadPx = 15;
+    ComPtr<IDropTarget> dropTarget;
 };
 
 vector<std::unique_ptr<NotchWnd>> notches;
@@ -88,6 +113,7 @@ RECT mediaScrubRectDip{};
 bool lowBatteryDismissed = false;
 bool lastLowState = false;
 ULONGLONG chargeWaveUntil = 0;
+
 GlassShape notchShape()
 {
     return (app.cfg.signatureCurve && app.cfg.notchStyle != 1 && !lite()) ? GlassShape::SculptedNotch
@@ -99,6 +125,146 @@ HKEY hMicKey = nullptr, hCamKey = nullptr;
 HANDLE hMicEvt = nullptr, hCamEvt = nullptr;
 HANDLE hMicWait = nullptr, hCamWait = nullptr;
 HANDLE hDlWait = nullptr;
+
+void applyGeometry(NotchWnd& nw, bool animate);
+NotchWnd* findNotch(HWND h);
+
+bool hasDropPayload(IDataObject* obj)
+{
+    if (!obj)
+        return false;
+    FORMATETC fDrop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    FORMATETC fText{CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return SUCCEEDED(obj->QueryGetData(&fDrop)) || SUCCEEDED(obj->QueryGetData(&fText));
+}
+
+class NotchDropTarget final : public IDropTarget
+{
+  public:
+    explicit NotchDropTarget(HWND owner) : owner_(owner) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropTarget)
+        {
+            *ppv = static_cast<IDropTarget*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        ULONG c = --refs_;
+        if (c == 0)
+            delete this;
+        return c;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* pDataObj, DWORD, POINTL, DWORD* pdwEffect) override
+    {
+        if (!(app.cfg.notchFeatures & NotchDrop) || !hasDropPayload(pDataObj))
+        {
+            if (pdwEffect)
+                *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+        if (auto* nw = findNotch(owner_))
+        {
+            KillTimer(owner_, kDragLeaveTimer);
+            nw->dragOver = true;
+            if (currentMode != NotchMode::Expanded)
+            {
+                nw->dragAutoOpened = true;
+                activeTab = TabVault;
+                notchSetMode(NotchMode::Expanded);
+            }
+            else if (activeTab != TabVault)
+            {
+                activeTab = TabVault;
+                redraw(owner_);
+            }
+            redraw(owner_);
+        }
+        if (pdwEffect)
+            *pdwEffect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* pdwEffect) override
+    {
+        if (!(app.cfg.notchFeatures & NotchDrop))
+        {
+            if (pdwEffect)
+                *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+        if (pdwEffect)
+            *pdwEffect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragLeave() override
+    {
+        if (auto* nw = findNotch(owner_))
+        {
+            nw->dragOver = false;
+            if (nw->dragAutoOpened)
+                SetTimer(owner_, kDragLeaveTimer, 320, nullptr);
+            redraw(owner_);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* pDataObj, DWORD, POINTL, DWORD* pdwEffect) override
+    {
+        if (auto* nw = findNotch(owner_))
+        {
+            KillTimer(owner_, kDragLeaveTimer);
+            nw->dragOver = false;
+            nw->dragAutoOpened = false;
+        }
+        if (!pDataObj || !(app.cfg.notchFeatures & NotchDrop))
+        {
+            if (pdwEffect)
+                *pdwEffect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+        FORMATETC fDrop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        FORMATETC fText{CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM stg{};
+        if (SUCCEEDED(pDataObj->GetData(&fDrop, &stg)) && stg.hGlobal)
+        {
+            hub::dropFiles(HDROP(stg.hGlobal));
+            ReleaseStgMedium(&stg);
+        }
+        else if (SUCCEEDED(pDataObj->GetData(&fText, &stg)) && stg.hGlobal)
+        {
+            if (auto* ptr = static_cast<const wchar_t*>(GlobalLock(stg.hGlobal)))
+            {
+                if (*ptr)
+                    hub::pocketAdd(ptr, false);
+                GlobalUnlock(stg.hGlobal);
+            }
+            ReleaseStgMedium(&stg);
+        }
+        activeTab = TabVault;
+        notchNotifyEvent(L"Added to AuraDrop", L"Saved to your AuraDrop shelf", 0x38bdf8, false);
+        if (pdwEffect)
+            *pdwEffect = DROPEFFECT_COPY;
+        redrawNotches();
+        return S_OK;
+    }
+
+  private:
+    HWND owner_ = nullptr;
+    std::atomic<ULONG> refs_{1};
+};
 
 wstring friendlyProcessLeaf(const wstring& rawKey)
 {
@@ -285,12 +451,67 @@ void updateSystemTelemetry(bool heavy = true)
     cachedRamLabel = buf;
 }
 
-void targetGeometryDip(NotchWnd& nw, int& outW, int& outH, int& outYOffsetDip, int& outRadiusDip)
+NotchActivityState notchStateFor(const NotchWnd& nw)
 {
-    (void)nw;
+    if (nw.suppressed)
+        return NotchActivityState::FullscreenHidden;
+    if (nw.dragOver)
+        return NotchActivityState::FileDrag;
+    if (currentMode == NotchMode::Expanded)
+        return NotchActivityState::Expanded;
+    if (currentMode == NotchMode::Peek)
+        return NotchActivityState::Peek;
+    if (nw.hovered)
+        return NotchActivityState::Hover;
+    return NotchActivityState::Idle;
+}
+
+void compactMetricsDip(const NotchWnd* nw, int& outBaseW, int& outFullW, int& outH)
+{
+    int sz = std::clamp(app.cfg.notchSize, 0, 2);
+    bool menuDocked = app.cfg.menuBar && app.cfg.notchStyle != 1;
+    outBaseW = sz == 0 ? 152 : sz == 2 ? 192 : 168;
+
+    auto ds = devices();
+    auto act = activitySummary();
+    auto bat = queryBattery(false);
+    ULONGLONG now = GetTickCount64();
+    bool hasMusic = (ds.playing || !ds.title.empty()) && (app.cfg.notchFeatures & NotchMedia);
+    bool hasTimer = (act.timerRunning || act.watchRunning) && (app.cfg.notchFeatures & NotchTimer);
+    bool hasPriv = (privacyState.micActive || privacyState.camActive) && (app.cfg.notchFeatures & NotchPrivacy);
+    bool chgWave = now < chargeWaveUntil;
+    bool hasLowBat = bat.present && !bat.charging && !bat.acOnline && bat.percent <= 15 && !lowBatteryDismissed;
+    bool hasDl = !activeDownloads.empty();
+
+    outFullW = outBaseW + (hasMusic ? 44 : 0) + (hasTimer ? 28 : 0) + (hasPriv ? 14 : 0) +
+               ((hasLowBat || chgWave) ? 22 : 0) + (hasDl ? 18 : 0);
+    if (!app.cfg.menuBar && !hasMusic && !hasTimer)
+        outFullW = std::max(outFullW, outBaseW + 24);
+    outFullW = std::clamp(outFullW, outBaseW, outBaseW + 76);
+    if (nw && nw->hovered)
+        outFullW += 16;
+
+    outH = menuDocked ? 28 : (app.cfg.notchStyle == 2 ? 32 : 30);
+    if (nw && nw->placement == LayerPlacement::TopmostCollapsed && !nw->hovered && !nw->dragOver)
+    {
+        if (app.cfg.notchVisibility == 3)
+        {
+            outFullW = 112;
+            outH = 5;
+        }
+        else
+        {
+            outFullW = std::min(outFullW, 134);
+            outH = menuDocked ? 28 : 22;
+        }
+    }
+}
+
+void targetGeometryDip(const NotchWnd& nw, int& outW, int& outH, int& outYOffsetDip, int& outRadiusDip)
+{
     bool menuDocked = app.cfg.menuBar && app.cfg.notchStyle != 1;
     bool bezelMode = app.cfg.notchStyle == 2;
-    outYOffsetDip = (bezelMode || menuDocked || app.cfg.signatureCurve) ? 0 : 7;
+    outYOffsetDip = (bezelMode || menuDocked || app.cfg.signatureCurve) ? 0 : 6;
     int sz = std::clamp(app.cfg.notchSize, 0, 2);
 
     if (currentMode == NotchMode::Expanded)
@@ -302,85 +523,154 @@ void targetGeometryDip(NotchWnd& nw, int& outW, int& outH, int& outYOffsetDip, i
     }
     if (currentMode == NotchMode::Peek)
     {
-        outW = 352;
-        outH = 56;
+        outW = 360;
+        outH = 58;
         outRadiusDip = 18;
         return;
     }
-    auto ds = devices();
-    auto act = activitySummary();
-    auto bat = queryBattery(false);
-    bool hasMusic = ds.playing && (app.cfg.notchFeatures & NotchMedia);
-    bool hasTimer = (act.timerRunning || act.watchRunning) && (app.cfg.notchFeatures & NotchTimer);
-    bool hasPriv = (privacyState.micActive || privacyState.camActive) && (app.cfg.notchFeatures & NotchPrivacy);
-    bool hasLowBat = bat.present && !bat.charging && !bat.acOnline && bat.percent <= 15 && !lowBatteryDismissed;
-    int baseW = sz == 0 ? 206 : sz == 2 ? 260 : 232;
-    outW = baseW + (hasMusic ? 24 : 0) + (hasTimer ? 22 : 0) + (hasPriv ? 14 : 0) + (hasLowBat ? 20 : 0);
-    outW = std::clamp(outW, baseW, baseW + 52);
-    outH = app.cfg.signatureCurve ? (menuDocked ? 34 : 36) : (menuDocked ? 27 : 31);
-    outRadiusDip = 16;
+    int baseW = 168;
+    compactMetricsDip(&nw, baseW, outW, outH);
+    outRadiusDip = outH <= 8 ? 3 : 14;
+}
+
+RECT screenRectDipToPx(const NotchWnd& nw, double wDip, double hDip, double yDip)
+{
+    int pw = std::max(8, scale(int(std::lround(wDip)), nw.dpi));
+    int ph = std::max(3, scale(int(std::lround(hDip)), nw.dpi));
+    int x = nw.monRect.left + (width(nw.monRect) - pw) / 2;
+    int y = nw.monRect.top + scale(int(std::lround(yDip)), nw.dpi);
+    return {x, y, x + pw, y + ph};
+}
+
+void syncActiveClientClip(NotchWnd& nw, const RECT& shapeScreenPx, int radPx)
+{
+    int cw = width(shapeScreenPx);
+    int ch = height(shapeScreenPx);
+    int lx = shapeScreenPx.left - nw.hostScreenPx.left;
+    int ty = shapeScreenPx.top - nw.hostScreenPx.top;
+    nw.activeClientPx = {lx, ty, lx + cw, ty + ch};
+    nw.curRadPx = radPx;
+    if (glassIsAttached(nw.h))
+        glassSetAnimatedClip(nw.h, nw.activeClientPx, radPx, notchShape());
 }
 
 void applyGeometry(NotchWnd& nw, bool animate)
 {
-    int tw = 204, th = 28, ty = 0, trad = 15;
+    int tw = 168, th = 28, ty = 0, trad = 14;
     targetGeometryDip(nw, tw, th, ty, trad);
+    nw.targetScreenPx = screenRectDipToPx(nw, double(tw), double(th), double(ty));
 
-    if (!animate || !motionEnabled())
+    if (!animate || !motionEnabled() || nw.suppressed)
     {
         nw.wSpr.snap(double(tw));
         nw.hSpr.snap(double(th));
+        nw.ySpr.snap(double(ty));
+        nw.radSpr.snap(double(trad));
         nw.settled = true;
         KillTimer(nw.h, kAnimTimer);
-    }
-    else
-    {
-        nw.wSpr.target = double(tw);
-        nw.hSpr.target = double(th);
-        double kStiff = 280.0, kDamp = 24.0;
-        motion::springParams(app.cfg.stiffness, app.cfg.motion, app.cfg.easing, kStiff, kDamp);
-        nw.wSpr.stiffness = kStiff;
-        nw.wSpr.damping = kDamp;
-        nw.hSpr.stiffness = kStiff;
-        nw.hSpr.damping = kDamp;
-        nw.settled = false;
-        nw.clk.reset();
-        SetTimer(nw.h, kAnimTimer, frameMs(nw.h), nullptr);
+        glassClearAnimatedClip(nw.h);
+        nw.hostScreenPx = nw.targetScreenPx;
+        nw.activeClientPx = {0, 0, width(nw.targetScreenPx), height(nw.targetScreenPx)};
+        nw.curRadPx = scale(trad, nw.dpi);
+        SetWindowPos(nw.h, nullptr, nw.hostScreenPx.left, nw.hostScreenPx.top, width(nw.hostScreenPx),
+                     height(nw.hostScreenPx),
+                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
+                         (nw.suppressed ? 0 : SWP_SHOWWINDOW));
+        shape(nw.h, nw.curRadPx, lite() ? 100 : std::max(90, app.cfg.opacity), notchShape());
+        layerSetState(nw.h, !nw.suppressed, nw.placement == LayerPlacement::Bottom);
+        layerRestack(nw.monitor);
+        redraw(nw.h);
+        return;
     }
 
-    int curW = scale(int(std::lround(nw.wSpr.value)), nw.dpi);
-    int curH = scale(int(std::lround(nw.hSpr.value)), nw.dpi);
-    int x = nw.monRect.left + (width(nw.monRect) - curW) / 2;
-    int y = nw.monRect.top + scale(ty, nw.dpi);
-    SetWindowPos(nw.h, HWND_TOPMOST, x, y, curW, curH, SWP_NOACTIVATE | (nw.suppressed ? 0 : SWP_SHOWWINDOW));
-    shape(nw.h, scale(trad, nw.dpi), lite() ? 100 : std::max(88, app.cfg.opacity), notchShape());
+    double kStiff = 360.0, kDamp = 32.0;
+    motion::springParams(std::max(app.cfg.stiffness, 240), std::min(app.cfg.motion, 220), app.cfg.easing, kStiff, kDamp);
+    kStiff = std::max(kStiff, 360.0);
+    kDamp = std::max(kDamp, 2.0 * 0.92 * std::sqrt(kStiff));
+    for (auto* sp : {&nw.wSpr, &nw.hSpr, &nw.ySpr, &nw.radSpr})
+    {
+        sp->stiffness = kStiff;
+        sp->damping = kDamp;
+    }
+    nw.wSpr.target = double(tw);
+    nw.hSpr.target = double(th);
+    nw.ySpr.target = double(ty);
+    nw.radSpr.target = double(trad);
+    nw.settled = false;
+    nw.clk.reset();
+
+    RECT curShapeScreen = screenRectDipToPx(nw, nw.wSpr.value, nw.hSpr.value, nw.ySpr.value);
+    RECT neededHost{};
+    UnionRect(&neededHost, &curShapeScreen, &nw.targetScreenPx);
+
+    // Grow HWND host ONCE up to union envelope; keep steady during animation to eliminate DXGI resize jank.
+    bool hostAlreadyFits = !IsRectEmpty(&nw.hostScreenPx) &&
+                           nw.hostScreenPx.left <= neededHost.left && nw.hostScreenPx.top <= neededHost.top &&
+                           nw.hostScreenPx.right >= neededHost.right && nw.hostScreenPx.bottom >= neededHost.bottom;
+    if (!hostAlreadyFits)
+    {
+        RECT mergedHost{};
+        UnionRect(&mergedHost, &nw.hostScreenPx, &neededHost);
+        nw.hostScreenPx = mergedHost;
+        SetWindowPos(nw.h, nullptr, nw.hostScreenPx.left, nw.hostScreenPx.top, width(nw.hostScreenPx),
+                     height(nw.hostScreenPx), SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        shape(nw.h, scale(trad, nw.dpi), lite() ? 100 : std::max(90, app.cfg.opacity), notchShape());
+    }
+    syncActiveClientClip(nw, curShapeScreen, scale(int(std::lround(nw.radSpr.value)), nw.dpi));
+    if (!nw.suppressed && !IsWindowVisible(nw.h))
+        ShowWindow(nw.h, SW_SHOWNA);
+    layerSetState(nw.h, true, nw.placement == LayerPlacement::Bottom);
+    layerRestack(nw.monitor);
+    SetTimer(nw.h, kAnimTimer, frameMs(nw.h), nullptr);
     redraw(nw.h);
 }
 
 void stepAnimations(NotchWnd& nw)
 {
     double dt = nw.clk.tick();
-    bool activeW = nw.wSpr.step(dt);
-    bool activeH = nw.hSpr.step(dt);
-    bool done = (!activeW && !activeH) ||
-                (std::abs(nw.wSpr.target - nw.wSpr.value) < 0.35 &&
-                 std::abs(nw.hSpr.target - nw.hSpr.value) < 0.35);
+    bool aw = nw.wSpr.step(dt);
+    bool ah = nw.hSpr.step(dt);
+    bool ay = nw.ySpr.step(dt);
+    bool ar = nw.radSpr.step(dt);
 
-    int tw = 204, th = 28, ty = 0, trad = 15;
+    int tw = 168, th = 28, ty = 0, trad = 14;
     targetGeometryDip(nw, tw, th, ty, trad);
+    nw.wSpr.target = double(tw);
+    nw.hSpr.target = double(th);
+    nw.ySpr.target = double(ty);
+    nw.radSpr.target = double(trad);
+    nw.targetScreenPx = screenRectDipToPx(nw, double(tw), double(th), double(ty));
+
+    bool isNear = std::abs(nw.wSpr.target - nw.wSpr.value) < 0.45 &&
+                  std::abs(nw.hSpr.target - nw.hSpr.value) < 0.45 &&
+                  std::abs(nw.ySpr.target - nw.ySpr.value) < 0.45;
+    bool done = (!aw && !ah && !ay && !ar) || isNear;
+
     if (done)
     {
-        nw.wSpr.snap(nw.wSpr.target);
-        nw.hSpr.snap(nw.hSpr.target);
+        nw.wSpr.snap(double(tw));
+        nw.hSpr.snap(double(th));
+        nw.ySpr.snap(double(ty));
+        nw.radSpr.snap(double(trad));
         nw.settled = true;
         KillTimer(nw.h, kAnimTimer);
+        glassClearAnimatedClip(nw.h);
+        if (!EqualRect(&nw.hostScreenPx, &nw.targetScreenPx))
+        {
+            nw.hostScreenPx = nw.targetScreenPx;
+            SetWindowPos(nw.h, nullptr, nw.hostScreenPx.left, nw.hostScreenPx.top, width(nw.hostScreenPx),
+                         height(nw.hostScreenPx), SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+            shape(nw.h, scale(trad, nw.dpi), lite() ? 100 : std::max(90, app.cfg.opacity), notchShape());
+        }
+        nw.activeClientPx = {0, 0, width(nw.hostScreenPx), height(nw.hostScreenPx)};
+        nw.curRadPx = scale(trad, nw.dpi);
+        layerRestack(nw.monitor);
+        redraw(nw.h);
+        return;
     }
-    int curW = scale(int(std::lround(nw.wSpr.value)), nw.dpi);
-    int curH = scale(int(std::lround(nw.hSpr.value)), nw.dpi);
-    int x = nw.monRect.left + (width(nw.monRect) - curW) / 2;
-    int y = nw.monRect.top + scale(ty, nw.dpi);
-    SetWindowPos(nw.h, HWND_TOPMOST, x, y, curW, curH, SWP_NOACTIVATE);
-    shape(nw.h, scale(trad, nw.dpi), lite() ? 100 : std::max(88, app.cfg.opacity), notchShape());
+
+    RECT curShapeScreen = screenRectDipToPx(nw, nw.wSpr.value, nw.hSpr.value, nw.ySpr.value);
+    syncActiveClientClip(nw, curShapeScreen, scale(int(std::lround(nw.radSpr.value)), nw.dpi));
     redraw(nw.h);
 }
 
@@ -391,11 +681,12 @@ void syncAudioTimer(NotchWnd& nw)
     auto act = activitySummary();
     bool needAudio = (ds.playing && (app.cfg.notchFeatures & NotchMedia)) && !gamingPaused && !app.testing && !lite();
     if (needAudio)
-        SetTimer(nw.h, kAudioTimer, currentMode == NotchMode::Compact ? 90 : 48, nullptr);
+        SetTimer(nw.h, kAudioTimer, currentMode == NotchMode::Compact ? 80 : 40, nullptr);
     else
         KillTimer(nw.h, kAudioTimer);
 
-    bool needTick = (currentMode == NotchMode::Expanded || act.timerRunning || act.watchRunning) && !gamingPaused && !app.testing;
+    bool needTick =
+        (currentMode == NotchMode::Expanded || act.timerRunning || act.watchRunning) && !gamingPaused && !app.testing;
     if (needTick)
         SetTimer(nw.h, kExpandPollTimer, act.watchRunning ? 200 : 1000, nullptr);
     else
@@ -419,152 +710,174 @@ wstring fmtSw(ULONGLONG ms)
     return b;
 }
 
-void paintCompact(NotchWnd& nw, Surface& d)
+void paintCompact(NotchWnd& nw, Surface& d, int ox, int oy, int w, int h)
 {
     auto& c = d.c;
-    int w = d.w, h = d.ht;
+    if (h <= 8)
+    {
+        d.hit.add(1, d.r(ox, oy, w, h));
+        d.rect(ox + w / 2 - 22, oy + 1, 44, std::max(2, h - 2), d.mat.rimTop, 2, 0,
+               nw.hovered ? 190 : 85);
+        return;
+    }
+
     auto ds = devices();
     auto act = activitySummary();
     auto bat = queryBattery(false);
     ULONGLONG now = GetTickCount64();
 
-    // Bezel aesthetic border
     bool bezel = app.cfg.notchStyle == 2;
     bool sculpted = notchShape() == GlassShape::SculptedNotch;
     if (bezel)
-        d.rect(0, 0, w, h, 0x05070c, 15, 0, 225);
-    if (!sculpted)
-        d.rect(1, 0, w - 2, h - 1, d.line, 15, 1, bezel ? 110 : 150);
+        d.rect(ox, oy, w, h, 0x05070c, 14, 0, 220);
 
-    d.hit.add(1, {0, 0, scale(w, nw.dpi), scale(h, nw.dpi)});
+    d.hit.add(1, d.r(ox, oy, w, h));
 
-    int lx = sculpted ? 20 : 10;
-    // Camera / Mic hardware privacy dots
+    int lx = ox + (sculpted ? 18 : 10);
     if (app.cfg.notchFeatures & NotchPrivacy)
     {
         if (privacyState.camActive)
         {
-            d.ellipse(lx, h / 2 - 4, 8, 8, 0x34c759, 0, 250);
-            lx += 12;
+            d.ellipse(lx, oy + h / 2 - 3, 6, 6, 0x34c759, 0, 250);
+            lx += 10;
         }
         if (privacyState.micActive)
         {
-            d.ellipse(lx, h / 2 - 4, 8, 8, 0xff9f0a, 0, 250);
-            lx += 12;
+            d.ellipse(lx, oy + h / 2 - 3, 6, 6, 0xff9f0a, 0, 250);
+            lx += 10;
         }
     }
 
-    // Left badge: Mini album art OR Timer OR Download icon OR AuraNotch dot
-    if ((app.cfg.notchFeatures & NotchMedia) && (ds.playing || !ds.title.empty()))
+    bool hasMedia = (app.cfg.notchFeatures & NotchMedia) && (ds.playing || !ds.title.empty());
+    bool hasTimer = (app.cfg.notchFeatures & NotchTimer) && (act.timerRunning || act.watchRunning);
+    bool hasDl = !activeDownloads.empty();
+    bool chgWave = now < chargeWaveUntil;
+    bool lowBat = bat.present && !bat.charging && !bat.acOnline && bat.percent <= 15 && !lowBatteryDismissed;
+
+    // Left live badge
+    if (hasMedia)
     {
         if (auto art = albumArt())
         {
             d.keep.push_back(art);
-            d.g.icon(d.r(lx, (h - 18) / 2, 18, 18), art.get());
+            d.g.icon(d.r(lx, oy + (h - 16) / 2, 16, 16), art.get());
         }
         else
-            d.glyph(lx, (h - 18) / 2, 18, L"\uE8D6", 12, c.accent);
-        lx += 22;
-    }
-    else if ((app.cfg.notchFeatures & NotchTimer) && (act.timerRunning || act.watchRunning))
-    {
-        d.glyph(lx, (h - 18) / 2, 18, L"\uE916", 12, c.accent);
+            d.glyph(lx, oy + (h - 16) / 2, 16, L"\uE8D6", 11, c.accent);
         lx += 20;
     }
-    else if (!activeDownloads.empty())
+    else if (hasTimer)
     {
-        d.glyph(lx, (h - 18) / 2, 18, L"\uE896", 12, 0x38bdf8);
-        lx += 20;
+        d.glyph(lx, oy + (h - 16) / 2, 16, L"\uE916", 11, c.accent);
+        lx += 18;
+    }
+    else if (hasDl)
+    {
+        d.glyph(lx, oy + (h - 16) / 2, 16, L"\uE896", 11, d.mat.cyanGlow);
+        lx += 18;
+    }
+    else if (act.focusActive)
+    {
+        d.glyph(lx, oy + (h - 16) / 2, 16, L"\uE708", 11, c.accent);
+        lx += 18;
     }
     else
     {
-        d.ellipse(lx + 1, h / 2 - 4, 8, 8, 0x34d399, 0, 235);
-        lx += 13;
+        if (nw.hovered)
+        {
+            d.ellipse(lx + 1, oy + h / 2 - 3, 6, 6, c.accent, 0, 225);
+            lx += 12;
+        }
     }
 
-    // Right status indicator
-    int rx = w - (sculpted ? 20 : 10);
-    bool chgWave = now < chargeWaveUntil;
-    bool lowBat = bat.present && !bat.charging && !bat.acOnline && bat.percent <= 15 && !lowBatteryDismissed;
-    if ((app.cfg.notchFeatures & NotchMedia) && ds.playing)
+    // Right status activity
+    int rx = ox + w - (sculpted ? 18 : 10);
+    if (hasMedia && ds.playing)
     {
-        d.waveform(rx - 32, (h - 14) / 2, 32, 14, eqBars.data(), 6, true);
-        rx -= 36;
+        d.waveform(rx - 28, oy + (h - 12) / 2, 28, 12, eqBars.data(), 6, true);
+        rx -= 32;
     }
-    else if ((app.cfg.notchFeatures & NotchTimer) && act.timerRunning)
+    else if (hasTimer && act.timerRunning)
     {
         wstring t = fmtSec(act.timerSecondsLeft);
-        d.label(rx - 44, 2, 44, h - 4, t, 11, c.accent, true, true);
-        rx -= 48;
+        d.label(rx - 40, oy + 1, 40, h - 2, t, 11, c.accent, true, true);
+        rx -= 44;
     }
-    else if ((app.cfg.notchFeatures & NotchPower) && (chgWave || lowBat || bat.charging))
+    else if ((app.cfg.notchFeatures & NotchPower) && (chgWave || lowBat))
     {
-        unsigned col = (chgWave || bat.charging) ? 0x34d399 : 0xff453a;
+        unsigned col = chgWave ? 0x34d399 : 0xff453a;
         wstring s = to_wstring(std::max(0, bat.percent)) + L"%";
-        d.label(rx - 46, 2, 32, h - 4, s, 11, col, true, true);
-        d.glyph(rx - 16, (h - 16) / 2, 16, L"\uE945", 11, col);
-        rx -= 50;
+        d.label(rx - 44, oy + 1, 30, h - 2, s, 11, col, true, true);
+        d.glyph(rx - 15, oy + (h - 14) / 2, 14, L"\uE945", 10, col);
+        rx -= 46;
+    }
+    else if (act.unreadNotes > 0)
+    {
+        d.ellipse(rx - 10, oy + h / 2 - 3, 6, 6, c.accent, 0, 235);
+        rx -= 14;
     }
 
-    // Center micro label: lifted cleanly above the bottom Aura Diamond when sculpted
+    // Center: minimal Aura mark when genuinely idle (never duplicates MenuBar clock), or active title/hint
     int midW = rx - lx - 4;
-    if (midW > 24)
+    if (midW > 18)
     {
-        wstring mid = (!ds.title.empty() && (app.cfg.notchFeatures & NotchMedia)) ? ds.title
-                      : !activeDownloads.empty()                                 ? L"Downloading…"
-                      : act.focusActive                                          ? L"Focus"
-                      : act.unreadNotes > 0 ? to_wstring(act.unreadNotes) + L" new"
-                                            : (clockText(false) + L"  " + dateText());
-        int lblH = sculpted ? h - 11 : h - 4;
-        d.label(lx + 2, 1, midW, lblH, mid, 11, nw.hovered ? c.accent : c.fg, true, true);
+        if (hasMedia)
+            d.label(lx + 2, oy + 1, midW, h - 2, ds.title, 11, nw.hovered ? c.accent : c.fg, true, true);
+        else if (hasDl)
+            d.label(lx + 2, oy + 1, midW, h - 2, L"Downloading…", 11, d.mat.cyanGlow, true, true);
+        else if (act.focusActive)
+            d.label(lx + 2, oy + 1, midW, h - 2, L"Focus", 11, c.accent, true, true);
+        else if (!app.cfg.menuBar)
+            d.label(lx + 2, oy + 1, midW, h - 2, clockText(false), 11, nw.hovered ? c.accent : c.fg, true, true);
+        else if (nw.hovered)
+            d.label(lx + 2, oy + 1, midW, h - 2, L"AuraNotch", 11, c.fg, true, true);
+        else
+            d.diamond(ox + w / 2, oy + h / 2, 6);
     }
 }
 
-void paintPeek(NotchWnd& nw, Surface& d)
+void paintPeek(NotchWnd& nw, Surface& d, int ox, int oy, int w, int h)
 {
     auto& c = d.c;
-    int w = d.w, h = d.ht;
-    d.rect(1, 1, w - 2, h - 2, peekAlert.urgent ? 0xff453a : d.line, 18, 1);
-    d.hit.add(1, {0, 0, scale(w - 38, nw.dpi), scale(h, nw.dpi)});
+    if (peekAlert.urgent)
+        d.rect(ox + 1, oy + 1, w - 2, h - 2, 0xff453a, 18, 1, 140);
+    d.hit.add(1, d.r(ox, oy, w - 38, h));
 
     unsigned ink = peekAlert.tint ? peekAlert.tint : c.accent;
-    d.rect(10, 9, 36, 36, blend(c.bg, ink, 24), 12);
-    d.glyph(10, 9, 36, peekAlert.glyph.empty() ? L"\uE946" : peekAlert.glyph, 17, ink);
+    d.rect(ox + 12, oy + 11, 36, 36, blend(c.bg, ink, 22), 11, 0, 210);
+    d.glyph(ox + 12, oy + 11, 36, peekAlert.glyph.empty() ? L"\uE946" : peekAlert.glyph, 16, ink);
 
     if (peekAlert.percent >= 0)
     {
-        d.label(54, 7, w - 108, 20, peekAlert.title, 13, c.fg, true);
-        d.rect(54, 32, w - 134, 6, d.line, 3);
+        d.label(ox + 56, oy + 9, w - 110, 20, peekAlert.title, 13, c.fg, true);
+        d.rect(ox + 56, oy + 34, w - 136, 6, d.line, 3, 0, 175);
         if (peekAlert.percent > 0)
-            d.rect(54, 32, std::max(4, (w - 134) * std::clamp(peekAlert.percent, 0, 100) / 100), 6, ink, 3);
-        d.label(w - 74, 24, 38, 20, to_wstring(std::clamp(peekAlert.percent, 0, 100)) + L"%", 11, ink, true, true);
+            d.rect(ox + 56, oy + 34, std::max(5, (w - 136) * std::clamp(peekAlert.percent, 0, 100) / 100), 6, ink, 3, 0,
+                   240);
+        d.label(ox + w - 74, oy + 26, 38, 20, to_wstring(std::clamp(peekAlert.percent, 0, 100)) + L"%", 11, ink, true,
+                true);
     }
     else
     {
-        d.label(54, 7, w - 98, 20, peekAlert.title, 13, c.fg, true);
-        d.label(54, 27, w - 98, 18, peekAlert.subtitle, 11, d.muted);
+        d.label(ox + 56, oy + 9, w - 100, 20, peekAlert.title, 13, c.fg, true);
+        d.label(ox + 56, oy + 29, w - 100, 18, peekAlert.subtitle, 11, d.muted);
     }
 
-    // Dismiss X button
-    d.button(91, w - 34, 13, 24, 28, L"\uE711", false, true, 11);
+    d.button(91, ox + w - 36, oy + 15, 24, 28, L"\uE711", false, true, 11);
+    (void)nw;
 }
 
-void paintExpanded(NotchWnd& nw, Surface& d)
+void paintExpanded(NotchWnd& nw, Surface& d, int ox, int oy, int w, int h)
 {
-    (void)nw;
     auto& c = d.c;
-    int w = d.w, h = d.ht;
-    bool sculpted = notchShape() == GlassShape::SculptedNotch;
-    if (!sculpted)
-        d.rect(1, 1, w - 2, h - 2, d.line, 22, 1);
 
-    // Header Switcher Tabs + Privacy Indicator + Collapse button
+    // Header Switcher Tabs: exact aligned geometry (x=18+i*54.., y=10..34)
     const wchar_t* tabs[] = {L"Media", L"Focus", L"Vault", L"Clips", L"System", L"Alerts"};
-    int tx = 18;
+    int tx = ox + 18;
     for (int i = 0; i < 6; ++i)
     {
         int tw = i == 4 ? 58 : 50;
-        d.button(200 + i, tx, 10, tw, 24, tabs[i], int(activeTab) == i, false, 11);
+        d.button(200 + i, tx, oy + 10, tw, 24, tabs[i], int(activeTab) == i, false, 11);
         tx += tw + 4;
     }
 
@@ -573,83 +886,82 @@ void paintExpanded(NotchWnd& nw, Surface& d)
     {
         bool cam = privacyState.camActive;
         unsigned pcol = cam ? 0x34d399 : 0xff9f0a;
-        int px0 = tx + 2;
-        int pw = std::max(0, w - 44 - px0);
+        int px0 = tx + 4;
+        int pw = std::max(0, ox + w - 46 - px0);
         if (pw >= 52)
         {
             pw = std::min(pw, 96);
-            d.rect(px0, 12, pw, 20, blend(c.bg, pcol, 22), 10);
-            d.ellipse(px0 + 6, 18, 7, 7, pcol, 0, 250);
+            d.rect(px0, oy + 12, pw, 20, blend(c.bg, pcol, 20), 10, 0, 185);
+            d.ellipse(px0 + 6, oy + 19, 6, 6, pcol, 0, 250);
             wstring who = cam ? privacyState.camApp : privacyState.micApp;
             if (who.empty())
                 who = cam ? L"Camera" : L"Mic";
-            d.label(px0 + 17, 12, pw - 20, 20, who, 10, pcol, true);
+            d.label(px0 + 16, oy + 12, pw - 18, 20, who, 10, pcol, true);
         }
     }
-    d.button(90, w - 40, 10, 24, 24, L"\uE70E", false, true, 11);
+    d.button(90, ox + w - 40, oy + 10, 24, 24, L"\uE70E", false, true, 11);
 
-    // Main Tab Body [y = 42..h-34]
-    int bodyH = std::max(96, h - 74);
+    // Main Tab Body
+    int bodyH = std::max(96, h - 76);
     if (activeTab == TabMedia)
     {
         auto ds = devices();
         auto bat = queryBattery(false);
         auto act = activitySummary();
-        int leftW = w - 180;
-        d.card(18, 42, leftW, bodyH, d.tile, 16);
+        int leftW = w - 182;
+        d.card(ox + 18, oy + 42, leftW, bodyH, d.tile, 16);
         if (ds.artAccent && !d.mat.darkInk)
-            d.g.radialGlow({d.px(54), d.px(82)}, d.px(56), ds.artAccent, 52);
+            d.g.radialGlow({d.px(ox + 54), d.px(oy + 82)}, d.px(52), ds.artAccent, 42);
 
         if (auto art = albumArt())
         {
             d.keep.push_back(art);
-            d.g.icon(d.r(28, 52, 54, 54), art.get());
+            d.g.icon(d.r(ox + 28, oy + 52, 54, 54), art.get());
         }
         else
         {
-            d.rect(28, 52, 54, 54, blend(c.bg, d.mat.violetGlow, 28), 14, 1);
-            d.glyph(28, 52, 54, L"\uE8D6", 24, c.accent);
+            d.rect(ox + 28, oy + 52, 54, 54, blend(c.bg, d.mat.violetGlow, 24), 12, 0, 185);
+            d.glyph(ox + 28, oy + 52, 54, L"\uE8D6", 22, c.accent);
         }
 
-        d.label(92, 48, leftW - 182, 22, ds.title.empty() ? L"Nothing Playing" : ds.title, 14, c.fg, true);
-        d.label(92, 69, leftW - 182, 16,
+        d.label(ox + 92, oy + 48, leftW - 182, 22, ds.title.empty() ? L"Nothing Playing" : ds.title, 14, c.fg, true);
+        d.label(ox + 92, oy + 69, leftW - 182, 16,
                 ds.artist.empty() ? L"Play audio or open a media app" : ds.artist, 11, d.muted);
 
-        // Transport controls cleanly right of title
-        int cx = 18 + leftW - 114;
-        d.button(101, cx, 50, 30, 26, L"\uE892", false, true, 12);
-        d.button(102, cx + 34, 50, 34, 26, ds.playing ? L"\uE769" : L"\uE768", true, true, 12);
-        d.button(103, cx + 72, 50, 30, 26, L"\uE893", false, true, 12);
+        int cx = ox + 18 + leftW - 114;
+        d.button(101, cx, oy + 50, 30, 26, L"\uE892", false, true, 12);
+        d.button(102, cx + 34, oy + 50, 34, 26, ds.playing ? L"\uE769" : L"\uE768", true, true, 12);
+        d.button(103, cx + 72, oy + 50, 30, 26, L"\uE893", false, true, 12);
 
-        // Cyan-to-violet audio-reactive waveform
-        d.waveform(92, 92, leftW - 104, 18, eqBars.data(), 12, ds.playing);
+        if (ds.playing || !ds.title.empty())
+            d.waveform(ox + 92, oy + 92, leftW - 104, 18, eqBars.data(), 12, ds.playing);
+        else
+            d.rect(ox + 92, oy + 100, leftW - 104, 2, d.line, 1, 0, 110);
 
-        // Seekable timeline scrubber
-        int sx = 92, sw = leftW - 104;
-        mediaScrubRectDip = {sx, 114, sx + sw, 134};
-        d.hit.add(105, d.r(sx, 114, sw, 20));
+        int sx = ox + 92, sw = leftW - 104;
+        mediaScrubRectDip = {sx - ox, 114, sx - ox + sw, 134};
+        d.hit.add(105, d.r(sx, oy + 114, sw, 20));
         double frac = ds.progress >= 0 ? (std::clamp(ds.progress, 0, 100) / 100.0) : 0.0;
-        d.gradientSlider(sx, 118, sw, 10, frac);
+        d.gradientSlider(sx, oy + 118, sw, 10, frac);
         if (ds.positionSec >= 0 && ds.durationSec > 0)
         {
-            d.label(sx, 129, 46, 14, fmtSec(ds.positionSec), 10, d.muted);
-            d.label(sx + sw - 46, 129, 46, 14, fmtSec(ds.durationSec), 10, d.muted, false, false);
+            d.label(sx, oy + 129, 46, 14, fmtSec(ds.positionSec), 10, d.muted);
+            d.label(sx + sw - 46, oy + 129, 46, 14, fmtSec(ds.durationSec), 10, d.muted, false, false);
         }
 
-        // Right Status Cluster (Battery, CPU/RAM, Bell alerts) matching Image 5
-        int rx = 18 + leftW + 8;
-        int rw = w - rx - 18;
-        d.card(rx, 42, rw, bodyH, d.tile, 16);
+        int rx = ox + 18 + leftW + 8;
+        int rw = ox + w - rx - 18;
+        d.card(rx, oy + 42, rw, bodyH, d.tile, 16);
         bool chg = bat.charging || bat.acOnline;
         wstring batTxt = bat.present ? (to_wstring(bat.percent) + L"%  " + (chg ? L"Charging" : L"Battery"))
                                      : L"AC Power";
-        d.glyph(rx + 8, 50, 18, chg ? L"\uE83E" : L"\uEBA0", 13, chg ? 0x34d399 : c.fg);
-        d.label(rx + 30, 50, rw - 38, 18, batTxt, 11, chg ? 0x34d399 : c.fg, true);
-        d.label(rx + 10, 74, rw - 20, 16,
-                L"CPU " + to_wstring(cachedCpuPct) + L"%  ·  RAM " + to_wstring(cachedRamPct) + L"%", 10, d.muted);
+        d.glyph(rx + 10, oy + 50, 18, chg ? L"\uE83E" : L"\uEBA0", 13, chg ? 0x34d399 : c.fg);
+        d.label(rx + 32, oy + 50, rw - 40, 18, batTxt, 11, chg ? 0x34d399 : c.fg, true);
+        d.label(rx + 10, oy + 74, rw - 20, 16,
+                L"CPU " + to_wstring(cachedCpuPct) + L"% · RAM " + to_wstring(cachedRamPct) + L"%", 10, d.muted);
         if (ds.volume >= 0)
-            d.button(104, rx + 10, 96, rw - 60, 24, L"Vol " + to_wstring(ds.volume) + L"%", false, false, 10);
-        d.button(92, rx + rw - 44, 96, 34, 24,
+            d.button(104, rx + 10, oy + 96, rw - 60, 24, L"Vol " + to_wstring(ds.volume) + L"%", false, false, 10);
+        d.button(92, rx + rw - 44, oy + 96, 34, 24,
                  act.unreadNotes > 0 ? L"\uEA8F " + to_wstring(act.unreadNotes) : L"\uEA8F", act.unreadNotes > 0,
                  act.unreadNotes == 0, 10);
     }
@@ -657,81 +969,80 @@ void paintExpanded(NotchWnd& nw, Surface& d)
     {
         auto act = activitySummary();
         int hw = (w - 44) / 2;
-        // Focus Pomodoro Card
-        d.card(18, 42, hw, bodyH, d.tile, 16);
-        d.label(28, 48, 130, 16, L"Focus Timer", 11, d.muted, true);
-        d.label(28, 66, 130, 30,
-                act.timerRunning ? fmtSec(act.timerSecondsLeft) : to_wstring(app.cfg.focusLength) + L":00",
-                21, act.focusActive ? d.mat.cyanGlow : c.fg, true);
-        d.button(113, 28 + hw - 94, 66, 76, 26, act.timerRunning || act.focusActive ? L"Stop" : L"Start",
+        d.card(ox + 18, oy + 42, hw, bodyH, d.tile, 16);
+        d.label(ox + 28, oy + 48, 130, 16, L"Focus Timer", 11, d.muted, true);
+        d.label(ox + 28, oy + 66, 130, 30,
+                act.timerRunning ? fmtSec(act.timerSecondsLeft) : to_wstring(app.cfg.focusLength) + L":00", 21,
+                act.focusActive ? d.mat.cyanGlow : c.fg, true);
+        d.button(113, ox + 28 + hw - 94, oy + 66, 76, 26, act.timerRunning || act.focusActive ? L"Stop" : L"Start",
                  act.timerRunning || act.focusActive, false, 11);
         const int mins[] = {15, 25, 45, 90};
         int pw = (hw - 32) / 4;
         for (int i = 0; i < 4; ++i)
-            d.button(130 + i, 28 + i * (pw + 4), 104, pw, 22, to_wstring(mins[i]) + L"m",
+            d.button(130 + i, ox + 28 + i * (pw + 4), oy + 104, pw, 22, to_wstring(mins[i]) + L"m",
                      app.cfg.focusLength == mins[i], false, 10);
 
-        // Stopwatch Card
-        int rx = 26 + hw;
-        d.card(rx, 42, hw, bodyH, d.tile, 16);
-        d.label(rx + 10, 48, 120, 16, L"Stopwatch", 11, d.muted, true);
-        d.label(rx + 10, 66, 150, 30, fmtSw(act.watchMs), 20, act.watchRunning ? c.accent : c.fg, true);
-        d.button(111, rx + 10, 102, 82, 26, act.watchRunning ? L"Pause" : L"Start", act.watchRunning, false, 11);
-        d.button(112, rx + 98, 102, 82, 26, L"Reset", false, false, 11);
+        int rx = ox + 26 + hw;
+        d.card(rx, oy + 42, hw, bodyH, d.tile, 16);
+        d.label(rx + 10, oy + 48, 120, 16, L"Stopwatch", 11, d.muted, true);
+        d.label(rx + 10, oy + 66, 150, 30, fmtSw(act.watchMs), 20, act.watchRunning ? c.accent : c.fg, true);
+        d.button(111, rx + 10, oy + 102, 82, 26, act.watchRunning ? L"Pause" : L"Start", act.watchRunning, false, 11);
+        d.button(112, rx + 98, oy + 102, 82, 26, L"Reset", false, false, 11);
     }
     else if (activeTab == TabVault)
     {
         auto items = hub::shelfSnapshot();
         int leftW = w - 208;
-        d.card(18, 42, leftW, bodyH, d.tile, 16);
-        d.label(28, 48, leftW - 20, 16, L"AuraVault · File Shelf (drag out or click)", 11, d.muted, true);
+        d.card(ox + 18, oy + 42, leftW, bodyH, d.tile, 16);
+        d.label(ox + 28, oy + 48, leftW - 20, 16, L"AuraVault · File Shelf (drag out or click)", 11, d.muted, true);
         if (items.empty() && activeDownloads.empty())
-            d.label(28, 72, leftW - 20, 24, L"Drag files, links, or text here", 12, c.fg);
+            d.label(ox + 28, oy + 72, leftW - 20, 24, L"Drag files, links, or text here", 12, c.fg);
         else
         {
-            int ry = 68;
+            int ry = oy + 68;
             for (size_t i = 0; i < std::min<size_t>(2, items.size()); ++i)
             {
                 const auto& it = items[i];
                 wstring title = it.path ? fs::path(it.data).filename().wstring() : it.data;
-                d.button(140 + int(i), 26, ry, leftW - 44, 24, title, false, false, 11);
-                d.button(150 + int(i), 26 + leftW - 40, ry, 24, 24, L"\uE711", false, true, 10);
+                d.button(140 + int(i), ox + 26, ry, leftW - 44, 24, title, false, false, 11);
+                d.button(150 + int(i), ox + 26 + leftW - 40, ry, 24, 24, L"\uE711", false, true, 10);
                 ry += 28;
             }
-            if (!activeDownloads.empty() && ry + 22 <= 42 + bodyH)
+            if (!activeDownloads.empty() && ry + 22 <= oy + 42 + bodyH)
             {
                 const auto& dl = activeDownloads.front();
-                d.label(28, ry + 2, leftW - 20, 18,
-                        L"\uE896  " + dl.name + L" · " + to_wstring(dl.bytes / 1024) + L" KB", 10,
-                        d.mat.cyanGlow, true);
+                d.label(ox + 28, ry + 2, leftW - 20, 18,
+                        L"\uE896  " + dl.name + L" · " + to_wstring(dl.bytes / 1024) + L" KB", 10, d.mat.cyanGlow,
+                        true);
             }
         }
-        int rx = 26 + leftW;
-        int rw = w - rx - 18;
-        d.card(rx, 42, rw, bodyH, blend(d.tile, d.mat.cyanGlow, 10), 16);
-        d.glyph(rx + rw / 2 - 14, 52, 28, L"\uE898", 20, d.mat.cyanGlow);
-        d.label(rx + 8, 82, rw - 16, 18, L"Drop files here", 11, c.fg, true, true);
-        d.button(120, rx + 12, 106, rw - 24, 24, L"Open Vault", true, false, 10);
+        int rx = ox + 26 + leftW;
+        int rw = ox + w - rx - 18;
+        d.card(rx, oy + 42, rw, bodyH, blend(d.tile, d.mat.cyanGlow, nw.dragOver ? 24 : 10), 16, nw.dragOver);
+        d.glyph(rx + rw / 2 - 14, oy + 52, 28, L"\uE898", 20, d.mat.cyanGlow);
+        d.label(rx + 8, oy + 82, rw - 16, 18, nw.dragOver ? L"Release to drop!" : L"Drop files here", 11, c.fg, true,
+                true);
+        d.button(120, rx + 12, oy + 106, rw - 24, 24, L"Open Vault", true, false, 10);
     }
     else if (activeTab == TabClip)
     {
-        d.card(18, 42, w - 36, bodyH, d.tile, 16);
+        d.card(ox + 18, oy + 42, w - 36, bodyH, d.tile, 16);
         if (!app.cfg.clipHistory)
         {
-            d.label(30, 56, w - 60, 22, L"Local clipboard history is off (RAM-only opt-in)", 13, c.fg, true);
-            d.button(165, 30, 92, 180, 28, L"Enable Clipboard History", true, false, 11);
-            d.button(121, 220, 92, 120, 28, L"Search clip:", false, false, 11);
+            d.label(ox + 30, oy + 56, w - 60, 22, L"Local clipboard history is off (RAM-only opt-in)", 13, c.fg, true);
+            d.button(165, ox + 30, oy + 92, 180, 28, L"Enable Clipboard History", true, false, 11);
+            d.button(121, ox + 220, oy + 92, 120, 28, L"Search clip:", false, false, 11);
         }
         else
         {
             const auto& entries = clipEntries();
             if (entries.empty())
-                d.label(30, 68, w - 60, 22, L"Copy text, links, or images to populate clipboard history.",
+                d.label(ox + 30, oy + 68, w - 60, 22, L"Copy text, links, or images to populate clipboard history.",
                         12, d.muted, false, true);
             for (size_t i = 0; i < std::min<size_t>(3, entries.size()); ++i)
             {
                 const auto& ce = entries[i];
-                int ry = 50 + int(i) * 28;
+                int ry = oy + 50 + int(i) * 28;
                 wstring lbl = ce.isImage ? (L"[Image] " + ce.text) : ce.text;
                 for (auto& ch : lbl)
                     if (ch == L'\r' || ch == L'\n')
@@ -739,28 +1050,26 @@ void paintExpanded(NotchWnd& nw, Surface& d)
                 if (ce.thumb)
                 {
                     d.keep.push_back(ce.thumb);
-                    d.g.icon(d.r(28, ry + 2, 20, 20), ce.thumb.get());
+                    d.g.icon(d.r(ox + 28, ry + 2, 20, 20), ce.thumb.get());
                 }
-                d.button(170 + int(i), ce.thumb ? 52 : 28, ry, w - (ce.thumb ? 148 : 124), 24, lbl, false, false,
+                d.button(170 + int(i), ox + (ce.thumb ? 52 : 28), ry, w - (ce.thumb ? 148 : 124), 24, lbl, false, false,
                          11);
-                d.button(180 + int(i), w - 92, ry, 28, 24, ce.pinned ? L"★" : L"☆", ce.pinned, false, 11);
-                d.button(190 + int(i), w - 60, ry, 28, 24, L"\uE711", false, true, 10);
+                d.button(180 + int(i), ox + w - 92, ry, 28, 24, ce.pinned ? L"★" : L"☆", ce.pinned, false, 11);
+                d.button(190 + int(i), ox + w - 60, ry, 28, 24, L"\uE711", false, true, 10);
             }
-            d.button(166, w - 96, 13, 1, 1, L"", false, false, 1); // unused spacer
             if (!entries.empty())
-                d.button(166, w - 140, h - 30, 66, 20, L"Clear", false, false, 10);
+                d.button(166, ox + w - 140, oy + h - 30, 66, 20, L"Clear", false, false, 10);
         }
     }
     else if (activeTab == TabSystem)
     {
-        auto bat = queryBattery(false);
-        d.card(28, 42, w - 56, bodyH, d.tile, 16);
-        int cw = (w - 88) / 4;
+        d.card(ox + 22, oy + 42, w - 44, bodyH, d.tile, 16);
+        int cw = (w - 84) / 4;
         auto metric = [&](int col, const wchar_t* name, const wstring& val, unsigned ink) {
-            int mx = 38 + col * (cw + 4);
-            d.rect(mx, 50, cw, 54, blend(c.bg, ink, 14), 12, 1, 120);
-            d.label(mx + 8, 55, cw - 16, 16, name, 10, d.muted, true);
-            d.label(mx + 8, 72, cw - 16, 24, val, 14, ink, true);
+            int mx = ox + 32 + col * (cw + 6);
+            d.rect(mx, oy + 50, cw, 52, blend(c.bg, ink, 14), 11, 0, 145);
+            d.label(mx + 8, oy + 54, cw - 16, 16, name, 10, d.muted, true);
+            d.label(mx + 8, oy + 71, cw - 16, 24, val, 14, ink, true);
         };
         metric(0, L"CPU", to_wstring(cachedTel.cpuPct) + L"%", d.mat.cyanGlow);
         wstring gpuVal = cachedTel.gpuPct >= 0
@@ -776,62 +1085,71 @@ void paintExpanded(NotchWnd& nw, Surface& d)
         wstring micStr = L"Mic: " + wstring(privacyState.micActive ? L"In use" : L"Idle") +
                          (privacyState.micApp.empty() ? L"" : L" (" + privacyState.micApp + L")");
         wstring camStr = L"Cam: " + wstring(privacyState.camActive ? L"In use" : L"Idle");
-        d.label(38, 112, 230, 18, micStr + L"   ·   " + camStr, 11,
+        d.label(ox + 32, oy + 110, 230, 18, micStr + L"  ·  " + camStr, 11,
                 (privacyState.micActive || privacyState.camActive) ? 0xff9f0a : d.muted);
         if (cachedTel.diskPct >= 0)
-            d.label(38, 128, 140, 16, L"Disk " + to_wstring(cachedTel.diskPct) + L"%  ·  " + cachedRamLabel,
+            d.label(ox + 32, oy + 126, 170, 16, L"Disk " + to_wstring(cachedTel.diskPct) + L"% · " + cachedRamLabel,
                     10, d.muted);
-        (void)bat;
-        d.button(123, w - 144, 110, 108, 26, L"Control Center", true, false, 11);
+        d.button(123, ox + w - 140, oy + 110, 108, 26, L"Control Center", true, false, 11);
     }
     else
     {
-        // TabAlerts: Recent notifications + Quick Actions
         auto alerts = recentAlerts(2);
-        d.card(28, 42, w - 56, bodyH, d.tile, 16);
+        d.card(ox + 22, oy + 42, w - 44, bodyH, d.tile, 16);
         if (alerts.empty())
-            d.label(40, 52, w - 80, 22, L"No recent notifications · All caught up", 12, d.muted);
+            d.label(ox + 34, oy + 52, w - 68, 22, L"No recent notifications · All caught up", 12, d.muted);
         for (size_t i = 0; i < alerts.size(); ++i)
         {
             const auto& al = alerts[i];
-            int ry = 48 + int(i) * 26;
-            d.label(40, ry, w - 170, 20, al.heading + (al.body.empty() ? L"" : L" — " + al.body), 11, c.fg);
-            d.label(w - 128, ry, 52, 20, al.stamp, 10, d.muted, false, false);
-            d.button(210 + int(i), w - 72, ry, 24, 20, L"\uE711", false, true, 10);
+            int ry = oy + 48 + int(i) * 26;
+            d.label(ox + 34, ry, w - 160, 20, al.heading + (al.body.empty() ? L"" : L" — " + al.body), 11, c.fg);
+            d.label(ox + w - 122, ry, 50, 20, al.stamp, 10, d.muted, false, false);
+            d.button(210 + int(i), ox + w - 68, ry, 24, 20, L"\uE711", false, true, 10);
         }
-        int qaY = 104;
-        int qw = (w - 104) / 5;
-        d.button(220, 38, qaY, qw, 26, L"Shot", false, false, 10);
-        d.button(221, 44 + qw, qaY, qw, 26, L"Mute Mic", devices().micMuted, false, 10);
-        d.button(222, 50 + 2 * qw, qaY, qw, 26, L"Lock", false, false, 10);
-        d.button(122, 56 + 3 * qw, qaY, qw, 26, L"Search", false, false, 10);
-        d.button(223, 62 + 4 * qw, qaY, qw, 26, app.cfg.quiet ? L"DND On" : L"DND", app.cfg.quiet != 0, false, 10);
+        int qaY = oy + 104;
+        int qw = (w - 92) / 5;
+        d.button(220, ox + 32, qaY, qw, 26, L"Shot", false, false, 10);
+        d.button(221, ox + 38 + qw, qaY, qw, 26, L"Mute Mic", devices().micMuted, false, 10);
+        d.button(222, ox + 44 + 2 * qw, qaY, qw, 26, L"Lock", false, false, 10);
+        d.button(122, ox + 50 + 3 * qw, qaY, qw, 26, L"Search", false, false, 10);
+        d.button(223, ox + 56 + 4 * qw, qaY, qw, 26, app.cfg.quiet ? L"DND On" : L"DND", app.cfg.quiet != 0, false, 10);
     }
 
-    // Bottom Strip cleanly inside sculpted wings and above Signature Aura Diamond
     auto act = activitySummary();
     auto bat = queryBattery(false);
     wstring foot = !act.lastHeading.empty()
                        ? (act.lastHeading + (act.lastBody.empty() ? L"" : L" · " + act.lastBody))
                        : (dateText() + L"  " + clockText(app.cfg.seconds) +
                           (bat.present ? L"  ·  " + to_wstring(bat.percent) + L"%" : L""));
-    int fx = sculpted ? 78 : 28;
-    int fw = std::max(120, w - (sculpted ? 156 : 180));
-    d.label(fx, h - 30, fw, 16, foot, 10, d.muted, false, false);
+    bool sculpted = notchShape() == GlassShape::SculptedNotch;
+    int fx = ox + (sculpted ? 30 : 22);
+    int fw = std::max(120, w - (sculpted ? 120 : 140));
+    d.label(fx, oy + h - 29, fw, 16, foot, 10, d.muted, false, false);
     if (act.unreadNotes > 0 && activeTab != TabMedia)
-        d.button(92, w - (sculpted ? 152 : 116), h - 31, 84, 19, to_wstring(act.unreadNotes) + L" Alerts ↗", false, false, 10);
+        d.button(92, ox + w - 112, oy + h - 30, 86, 19, to_wstring(act.unreadNotes) + L" Alerts", false, false, 10);
 }
 
 void paintNotch(NotchWnd& nw)
 {
-    int rad = (app.cfg.notchStyle == 2) ? 18 : 16;
-    Surface d(nw.h, nw.hits, rad, nw.pointer, notchShape());
+    RECT shapePx = IsRectEmpty(&nw.activeClientPx) ? client(nw.h) : nw.activeClientPx;
+    int ox = MulDiv(shapePx.left, 96, nw.dpi);
+    int oy = MulDiv(shapePx.top, 96, nw.dpi);
+    int cw = std::max(8, MulDiv(width(shapePx), 96, nw.dpi));
+    int ch = std::max(3, MulDiv(height(shapePx), 96, nw.dpi));
+    int radDip = std::max(3, MulDiv(nw.curRadPx, 96, nw.dpi));
+
+    const RECT* clipPtr = nw.settled ? nullptr : &shapePx;
+    Surface d(nw.h, nw.hits, radDip, nw.pointer, notchShape(), clipPtr);
+
+    // Paint the target mode UI cleanly within active animated clip bounds
+    int tw = 168, th = 28, ty = 0, trad = 14;
+    targetGeometryDip(nw, tw, th, ty, trad);
     if (currentMode == NotchMode::Expanded)
-        paintExpanded(nw, d);
+        paintExpanded(nw, d, ox + (cw - tw) / 2, oy, tw, th);
     else if (currentMode == NotchMode::Peek)
-        paintPeek(nw, d);
+        paintPeek(nw, d, ox + (cw - tw) / 2, oy, tw, th);
     else
-        paintCompact(nw, d);
+        paintCompact(nw, d, ox, oy, cw, ch);
 }
 
 NotchWnd* findNotch(HWND h)
@@ -852,6 +1170,7 @@ LRESULT CALLBACK notchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         DragAcceptFiles(h, TRUE);
         return 0;
     case WM_NCDESTROY:
+        layerUnregister(h);
         DragAcceptFiles(h, FALSE);
         glassDetach(h);
         return 0;
@@ -859,11 +1178,28 @@ LRESULT CALLBACK notchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_NCHITTEST:
+        if (nw)
+        {
+            if (nw->suppressed)
+                return HTTRANSPARENT;
+            return layerHitTest(h, lp, nw->curRadPx, notchShape(),
+                                IsRectEmpty(&nw->activeClientPx) ? nullptr : &nw->activeClientPx);
+        }
+        return HTCLIENT;
     case WM_PAINT:
         if (nw)
             paintNotch(*nw);
+        else
+        {
+            PAINTSTRUCT ps{};
+            BeginPaint(h, &ps);
+            EndPaint(h, &ps);
+        }
         return 0;
     case WM_DPICHANGED:
+        if (nw)
+            nw->dpi = GetDpiForWindow(h);
         PostMessageW(app.main, monitorMsg, 0, 0);
         return 0;
     case WM_DROPFILES: {
@@ -896,7 +1232,12 @@ LRESULT CALLBACK notchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             nw->hovered = true;
             nw->hits.track(h, lp);
             if (!wasHover)
-                redraw(h);
+            {
+                if (currentMode == NotchMode::Compact)
+                    applyGeometry(*nw, true);
+                else
+                    redraw(h);
+            }
         }
         return 0;
     case WM_LBUTTONDOWN:
@@ -919,9 +1260,13 @@ LRESULT CALLBACK notchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (nw)
         {
             nw->pointer = {-1, -1};
+            bool wasHover = nw->hovered;
             nw->hovered = false;
             nw->hits.track(h, lp, true);
-            redraw(h);
+            if (wasHover && currentMode == NotchMode::Compact)
+                applyGeometry(*nw, true);
+            else
+                redraw(h);
         }
         return 0;
     case WM_TIMER:
@@ -929,13 +1274,22 @@ LRESULT CALLBACK notchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         if (wp == kAnimTimer)
             stepAnimations(*nw);
+        else if (wp == kDragLeaveTimer)
+        {
+            KillTimer(h, kDragLeaveTimer);
+            if (nw->dragAutoOpened && !nw->dragOver)
+            {
+                nw->dragAutoOpened = false;
+                notchSetMode(NotchMode::Compact);
+            }
+        }
         else if (wp == kAudioTimer)
         {
             float peak = audioPeakLevel();
             for (int i = 0; i < 12; ++i)
             {
-                float shape = 0.50f + 0.50f * std::sin(float(GetTickCount64()) * 0.014f + i * 0.65f);
-                float target = std::clamp(peak * shape * 1.75f, 0.14f, 1.0f);
+                float wave = 0.50f + 0.50f * std::sin(float(GetTickCount64()) * 0.014f + i * 0.65f);
+                float target = std::clamp(peak * wave * 1.75f, 0.14f, 1.0f);
                 eqBars[i] = eqBars[i] * 0.52f + target * 0.48f;
             }
             redraw(h);
@@ -1106,18 +1460,48 @@ BOOL CALLBACK enumMonNotch(HMONITOR m, HDC, LPRECT, LPARAM)
     auto nw = std::make_unique<NotchWnd>();
     nw->monitor = m;
     nw->monRect = mi.rcMonitor;
-    nw->h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"AuraBar.Notch",
-                            L"AuraNotch", WS_POPUP, mi.rcMonitor.left, mi.rcMonitor.top, 1, 1,
-                            nullptr, nullptr, module(), nullptr);
+    DWORD ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+    if (glassShouldUseNoRedirection())
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    nw->h = CreateWindowExW(ex, L"AuraBar.Notch", L"AuraNotch", WS_POPUP, mi.rcMonitor.left, mi.rcMonitor.top,
+                            1, 1, nullptr, nullptr, module(), nullptr);
     if (!nw->h)
         return TRUE;
     nw->dpi = GetDpiForWindow(nw->h);
-    applyGeometry(*nw, false);
-    syncAudioTimer(*nw);
+    auto* ptr = nw.get();
     notches.push_back(std::move(nw));
+
+    ptr->dropTarget.Attach(new NotchDropTarget(ptr->h));
+    if (SUCCEEDED(RegisterDragDrop(ptr->h, ptr->dropTarget.Get())))
+        ptr->dropRegistered = true;
+    else
+        ptr->dropTarget.Reset();
+
+    layerRegister(ptr->h, LayerBand::Notch, m);
+    applyGeometry(*ptr, false);
+    syncAudioTimer(*ptr);
     return TRUE;
 }
 } // namespace
+
+int notchClearanceHalfDip(HMONITOR mon)
+{
+    if (!app.cfg.notch)
+        return 0;
+    for (const auto& n : notches)
+    {
+        if (mon && n->monitor != mon)
+            continue;
+        if (n->suppressed)
+            return 0;
+        int baseW = 168, fullW = 168, ch = 28;
+        compactMetricsDip(nullptr, baseW, fullW, ch);
+        return std::max(baseW, fullW) / 2 + 16;
+    }
+    if (!notches.empty())
+        return 108;
+    return 0;
+}
 
 void clearNotches()
 {
@@ -1127,6 +1511,14 @@ void clearNotches()
         KillTimer(n->h, kAudioTimer);
         KillTimer(n->h, kPeekTimer);
         KillTimer(n->h, kExpandPollTimer);
+        KillTimer(n->h, kDragLeaveTimer);
+        if (n->dropRegistered && n->h)
+        {
+            RevokeDragDrop(n->h);
+            n->dropRegistered = false;
+        }
+        n->dropTarget.Reset();
+        layerUnregister(n->h);
         DestroyWindow(n->h);
     }
     notches.clear();
@@ -1157,22 +1549,48 @@ void redrawNotches()
 
 void suppressNotches(HWND fg, bool locked)
 {
-    DWORD pid = 0;
-    if (fg)
-        GetWindowThreadProcessId(fg, &pid);
-    auto r = bounds(fg);
+    (void)fg;
+    bool secureDesktop = !app.testing && isSecureDesktopActive();
     for (auto& n : notches)
     {
-        auto& m = n->monRect;
-        bool full = app.cfg.fullscreen && fg && fg != GetShellWindow() && pid != GetCurrentProcessId() &&
-                    !IsIconic(fg) && r.left <= m.left && r.top <= m.top && r.right >= m.right &&
-                    r.bottom >= m.bottom && !(GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION);
-        bool wantHide = locked || full;
-        if (n->suppressed == wantHide)
-            continue;
+        int baseW = 168, fullW = 168, compactH = 28;
+        compactMetricsDip(nullptr, baseW, fullW, compactH);
+        bool menuDocked = app.cfg.menuBar && app.cfg.notchStyle != 1;
+        int ty = (app.cfg.notchStyle == 2 || menuDocked || app.cfg.signatureCurve) ? 0 : 6;
+        RECT compactTarget = screenRectDipToPx(*n, double(fullW), double(compactH), double(ty));
+        RECT probeRect = IsRectEmpty(&n->targetScreenPx) ? compactTarget : compactTarget;
+
+        auto snap = captureMonitorSnapshot(
+            n->monitor, probeRect, n->hovered || n->dragOver,
+            currentMode != NotchMode::Compact || n->hovered || n->dragOver, app.cfg.fullscreen != 0);
+        snap.sessionLocked = app.locked || locked;
+        snap.secureDesktop = secureDesktop;
+
+        auto placement = evaluateVisibility(VisibilityMode(std::clamp(app.cfg.notchVisibility, 0, 4)), snap);
+        bool wantHide = (placement == LayerPlacement::Hidden);
+        bool changedState = (n->suppressed != wantHide) || (n->placement != placement);
         n->suppressed = wantHide;
-        ShowWindow(n->h, wantHide ? SW_HIDE : SW_SHOWNA);
-        syncAudioTimer(*n);
+        n->placement = placement;
+
+        if (wantHide)
+        {
+            KillTimer(n->h, kAnimTimer);
+            KillTimer(n->h, kPeekTimer);
+            KillTimer(n->h, kDragLeaveTimer);
+            ShowWindow(n->h, SW_HIDE);
+            layerSetState(n->h, false, false);
+            syncAudioTimer(*n);
+        }
+        else
+        {
+            layerSetState(n->h, true, placement == LayerPlacement::Bottom);
+            if (changedState)
+                applyGeometry(*n, true);
+            else if (!IsWindowVisible(n->h))
+                ShowWindow(n->h, SW_SHOWNA);
+            layerRestack(n->monitor);
+            syncAudioTimer(*n);
+        }
     }
 }
 
@@ -1181,7 +1599,8 @@ void notchSetMode(NotchMode mode)
     if (currentMode == mode && !notches.empty())
     {
         for (auto& n : notches)
-            applyGeometry(*n, true);
+            if (!n->suppressed)
+                applyGeometry(*n, true);
         return;
     }
     currentMode = mode;
@@ -1193,7 +1612,8 @@ void notchSetMode(NotchMode mode)
     }
     for (auto& n : notches)
     {
-        applyGeometry(*n, true);
+        if (!n->suppressed)
+            applyGeometry(*n, true);
         syncAudioTimer(*n);
         if (mode == NotchMode::Peek)
             SetTimer(n->h, kPeekTimer, 350, nullptr);
@@ -1222,6 +1642,8 @@ void notchNotifyOsd(const wchar_t* glyph, const wstring& label, int percent, uns
 {
     if (!app.cfg.notch || !(app.cfg.notchFeatures & NotchOsd) || notches.empty() || app.locked || app.quitting)
         return;
+    if (notches.front()->suppressed)
+        return;
     peekAlert = {glyph ? glyph : L"\uE946", label, L"", percent, tint, GetTickCount64() + 2100, false};
     if (currentMode != NotchMode::Expanded)
         notchSetMode(NotchMode::Peek);
@@ -1231,7 +1653,7 @@ void notchNotifyOsd(const wchar_t* glyph, const wstring& label, int percent, uns
 
 void notchNotifyBattery(int percent, bool charging, bool acOnline, bool low, bool critical)
 {
-    if (!app.cfg.notch || !(app.cfg.notchFeatures & NotchPower) || notches.empty())
+    if (!app.cfg.notch || !(app.cfg.notchFeatures & NotchPower) || notches.empty() || notches.front()->suppressed)
         return;
     if (charging || acOnline)
     {
@@ -1239,8 +1661,8 @@ void notchNotifyBattery(int percent, bool charging, bool acOnline, bool low, boo
         lastLowState = false;
         chargeWaveUntil = GetTickCount64() + 2800;
         peekAlert = {L"\uE945", charging ? L"Charging" : L"Plugged in",
-                     percent >= 0 ? to_wstring(percent) + L"% power" : L"AC adapter attached",
-                     percent, 0x34c759, GetTickCount64() + 2800, false};
+                     percent >= 0 ? to_wstring(percent) + L"% power" : L"AC adapter attached", percent, 0x34c759,
+                     GetTickCount64() + 2800, false};
         if (currentMode == NotchMode::Compact)
             notchSetMode(NotchMode::Peek);
     }
@@ -1249,8 +1671,8 @@ void notchNotifyBattery(int percent, bool charging, bool acOnline, bool low, boo
         lastLowState = true;
         lowBatteryDismissed = false;
         peekAlert = {L"\uEBA0", critical ? L"Critical Battery" : L"Low Battery",
-                     L"Connect your charger (" + to_wstring(std::max(0, percent)) + L"%)",
-                     percent, 0xff453a, GetTickCount64() + 4500, true};
+                     L"Connect your charger (" + to_wstring(std::max(0, percent)) + L"%)", percent, 0xff453a,
+                     GetTickCount64() + 4500, true};
         if (currentMode == NotchMode::Compact)
             notchSetMode(NotchMode::Peek);
     }
@@ -1261,7 +1683,7 @@ void notchNotifyBattery(int percent, bool charging, bool acOnline, bool low, boo
 
 void notchNotifyEvent(const wstring& title, const wstring& subtitle, unsigned accentColor, bool urgent)
 {
-    if (!app.cfg.notch || notches.empty() || app.locked || app.quitting || focused())
+    if (!app.cfg.notch || notches.empty() || app.locked || app.quitting || focused() || notches.front()->suppressed)
         return;
     peekAlert = {L"\uEA8F", title, subtitle, -1, accentColor, GetTickCount64() + (urgent ? 4200 : 2800), urgent};
     if (currentMode == NotchMode::Compact)
@@ -1272,7 +1694,7 @@ void notchNotifyEvent(const wstring& title, const wstring& subtitle, unsigned ac
 
 void notchNotifyDevice(const wstring& title, const wstring& detail)
 {
-    if (!app.cfg.notch || notches.empty() || app.locked || app.quitting)
+    if (!app.cfg.notch || notches.empty() || app.locked || app.quitting || notches.front()->suppressed)
         return;
     peekAlert = {L"\uE702", title, detail, -1, 0x38bdf8, GetTickCount64() + 2800, false};
     if (currentMode == NotchMode::Compact)
