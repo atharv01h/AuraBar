@@ -1,4 +1,5 @@
 #include "search.h"
+#include "clip.h"
 #include <set>
 #include <sstream>
 namespace
@@ -142,6 +143,14 @@ Query parseQuery(wstring raw, Scope filter)
         {L"folder:", Scope::Folders}, {L"settings:", Scope::Settings}, {L"doc:", Scope::Documents},
         {L"image:", Scope::Images},   {L"web:", Scope::Web},           {L"cmd:", Scope::Commands},
         {L"ps:", Scope::Commands},    {L"cmd ", Scope::Commands},      {L"ps ", Scope::Commands}};
+    if (q.starts_with(L"clip:"))
+    {
+        r.scope = Scope::All;
+        r.explicitFilter = true;
+        r.clipOnly = true;
+        r.text = trim(raw.substr(5));
+        return r;
+    }
     for (auto [p, s] : keys)
         if (q.starts_with(p))
         {
@@ -181,6 +190,30 @@ vector<Item> rankResults(const Query& plan, const State& state, const vector<Ite
     auto& s = state.cfg;
     auto q = lower(plan.text);
     vector<Item> out;
+    if (plan.clipOnly)
+    {
+        if (!s.clipHistory)
+        {
+            out.emplace_back(L"Enable local clipboard history", L"clip_enable", L"Control Center · Privacy",
+                             Kind::Action);
+            return out;
+        }
+        for (const auto& ce : clipEntries())
+        {
+            if (!q.empty() && score(lower(ce.text), q) == 0 && lower(ce.text).find(q) == wstring::npos)
+                continue;
+            wstring label = ce.text;
+            for (auto& ch : label)
+                if (ch == L'\r' || ch == L'\n')
+                    ch = L' ';
+            if (label.size() > 72)
+                label = label.substr(0, 72) + L"…";
+            out.emplace_back(label, ce.text, L"Clipboard · " + ce.stamp, Kind::Answer);
+            if (out.size() >= 16)
+                break;
+        }
+        return out;
+    }
     if (!q.empty() && (plan.scope == Scope::All || plan.scope == Scope::Commands))
         out = suggestions(plan.text, s);
     if (plan.scope == Scope::Commands)
@@ -286,6 +319,24 @@ vector<Item> rankResults(const Query& plan, const State& state, const vector<Ite
         out.push_back(*x.item);
         if (out.size() >= ((q.empty() && plan.scope == Scope::Apps) ? 4608u : 128u))
             break;
+    }
+    if (plan.scope == Scope::All && s.clipHistory && !q.empty() && out.size() < 64u)
+    {
+        int addedClip = 0;
+        for (const auto& ce : clipEntries())
+        {
+            if (lower(ce.text).find(q) == wstring::npos)
+                continue;
+            wstring label = ce.text;
+            for (auto& ch : label)
+                if (ch == L'\r' || ch == L'\n')
+                    ch = L' ';
+            if (label.size() > 72)
+                label = label.substr(0, 72) + L"…";
+            out.emplace_back(label, ce.text, L"Clipboard · " + ce.stamp, Kind::Answer);
+            if (++addedClip >= 2)
+                break;
+        }
     }
     return out;
 }

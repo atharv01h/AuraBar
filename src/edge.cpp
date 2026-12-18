@@ -6,7 +6,7 @@ namespace
 {
 std::map<HWND, RECT> reservations;
 }
-bool windowsLight = false;
+extern bool windowsLight;
 bool isWindowsLight()
 {
     DWORD v = 0, sz = sizeof v;
@@ -99,6 +99,8 @@ void updateEdge(Bar& b)
             r.top = r.bottom - amount;
             break;
         case ABE_TOP:
+            if (s.menuBar)
+                r.top += menuBarHeightPx(b.monitor);
             r.bottom = r.top + amount;
             break;
         case ABE_LEFT:
@@ -121,5 +123,11 @@ RECT available(const Bar& b)
 {
     if (auto i = reservations.find(b.h); i != reservations.end() && !IsRectEmpty(&i->second))
         return i->second;
-    return work(b.monitor);
+    auto r = work(b.monitor);
+    if (app.cfg.menuBar && app.cfg.edge == 1)
+    {
+        auto mr = work(b.monitor, true);
+        r.top = std::max(r.top, mr.top + menuBarHeightPx(b.monitor));
+    }
+    return r;
 }

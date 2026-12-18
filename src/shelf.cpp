@@ -397,6 +397,43 @@ void pocketAdd(const wstring& data, bool path)
     shelf.insert(shelf.begin(), {data, path, false, GetTickCount64()});
     speak(L"Added to this session");
 }
+vector<ShelfEntry> shelfSnapshot()
+{
+    loadShelf();
+    prune();
+    vector<ShelfEntry> out;
+    out.reserve(shelf.size());
+    for (const auto& n : shelf)
+        out.push_back({n.data, n.path, n.pin, n.when});
+    return out;
+}
+void shelfOpenAt(size_t index)
+{
+    if (index >= shelf.size() || app.testing)
+        return;
+    const auto& n = shelf[index];
+    if (n.path && local(n.data))
+        openItem(app.main, Item(L"Vault", n.data, L"", PathIsDirectoryW(n.data.c_str()) ? Kind::Folder : Kind::File));
+    else if (n.data.starts_with(L"https://") || n.data.starts_with(L"http://"))
+        openItem(app.main, Item(L"Link", n.data, L"", Kind::Cmd));
+    else
+        copy(n.data);
+}
+void shelfRemoveAt(size_t index)
+{
+    if (index >= shelf.size())
+        return;
+    bool wasPinned = shelf[index].pin;
+    shelf.erase(shelf.begin() + index);
+    if (wasPinned)
+        commit();
+}
+void shelfDragAt(size_t index)
+{
+    if (index >= shelf.size() || app.testing)
+        return;
+    dragOut(shelf[index].data, shelf[index].path);
+}
 void rememberClosed(const vector<Group>& before, const vector<Group>& after)
 {
     if (!allowed() || !enabled(Undo) || !app.cfg.recent)

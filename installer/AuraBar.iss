@@ -1,10 +1,10 @@
-#define Version "2.2.0"
+#define Version "3.0.0"
 [Setup]
 AppId=AuraBar.AtharvHatwar.Desktop
 AppName=AuraBar
 MinVersion=10.0.22000
 AppVersion={#Version}
-AppVerName=AuraBar {#Version} preview
+AppVerName=AuraBar {#Version}
 AppPublisher=Atharv Hatwar
 AppCopyright=Created by Atharv Hatwar
 VersionInfoDescription=AuraBar Setup - Created by Atharv Hatwar

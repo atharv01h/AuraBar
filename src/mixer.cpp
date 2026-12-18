@@ -153,11 +153,18 @@ void soundPaint(Surface& d)
             d.label(189, y, 160, 35, L"Unavailable", 13, d.muted);
             return;
         }
-        int len = w - 260, pos = MulDiv(len, value, 100);
+        int len = w - 260;
         d.hit.add(id, d.r(185, y, len + 12, 35));
-        d.rect(191, y + 14, len, 7, d.line, 4);
-        d.rect(191, y + 14, pos, 7, muted ? d.muted : d.tone(activeMark ? 1 : 0), 4);
-        d.rect(184 + pos, y + 10, 15, 15, d.c.fg, 8);
+        if (muted)
+        {
+            int pos = MulDiv(len, value, 100);
+            d.rect(191, y + 14, len, 7, d.line, 4);
+            d.rect(191, y + 14, pos, 7, d.muted, 4);
+            d.rect(184 + pos, y + 10, 15, 15, d.c.fg, 8);
+        }
+        else
+            d.g.gradientSlider(d.r(191, y + 9, len, 17), value / 100.0, d.mat.violetGlow,
+                               activeMark ? d.c.accent : d.mat.cyanGlow, 0x34d399, 0xffffff);
         d.label(w - 61, y, 46, 35, to_wstring(value) + L"%", 12, d.muted, true, true);
     };
     d.label(23, 72, d.w - 46, 24, L"Output  ·  " + (s.output.empty() ? L"Unavailable" : s.output), 13,
@@ -166,8 +173,20 @@ void soundPaint(Surface& d)
     d.label(23, 142, d.w - 46, 24, L"Input  ·  " + (s.input.empty() ? L"Unavailable" : s.input), 13, d.muted,
             true);
     level(22, 169, s.micVolume, s.micMuted, L"Microphone");
-    d.button(23, 20, 218, (d.w - 48) / 2, 35, L"Switch output (Win+Ctrl+V)", false, false, 12);
-    d.button(46, (d.w + 8) / 2, 218, (d.w - 48) / 2, 35, L"Sound settings  ↗", false, false, 12);
+    if (s.micAvailable && !s.micMuted)
+    {
+        float mp = micPeakLevel();
+        d.label(23, 204, 80, 14, L"Input level", 10, d.muted);
+        int barW = std::max(8, (d.w - 130) / 16 - 3);
+        for (int bi = 0; bi < 16; ++bi)
+        {
+            bool lit = float(bi + 1) / 16.0f <= mp * 1.45f;
+            unsigned bc = bi < 10 ? d.mat.cyanGlow : bi < 13 ? d.mat.violetGlow : 0xf43f5e;
+            d.rect(108 + bi * (barW + 3), 206, barW, 8, lit ? bc : d.line, 2, 0, lit ? 235 : 95);
+        }
+    }
+    d.button(23, 20, 222, (d.w - 48) / 2, 35, L"Switch output (Win+Ctrl+V)", false, false, 12);
+    d.button(46, (d.w + 8) / 2, 222, (d.w - 48) / 2, 35, L"Sound settings  ↗", false, false, 12);
 
     const wchar_t* tabs[] = {L"Apps", L"Outputs", L"Inputs"};
     int span = (d.w - 134) / 3;

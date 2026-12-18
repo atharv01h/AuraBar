@@ -1,5 +1,7 @@
 #pragma once
 #include "app.h"
+#include "glass.h"
+#include "motion.h"
 struct HitMap
 {
     vector<std::pair<int, RECT>> boxes;
@@ -29,17 +31,28 @@ struct HitMap
 };
 struct Surface
 {
+    GlassMaterial mat;
     Palette c;
     int dpi, w, ht;
     HitMap& hit;
     unsigned muted, line, tile, fill;
     vector<Icon> keep;
     Canvas g;
-    Surface(HWND h, HitMap& map)
-        : c(palette(app.cfg)), dpi(GetDpiForWindow(h)), w(MulDiv(client(h).right, 96, dpi)),
-          ht(MulDiv(client(h).bottom, 96, dpi)), hit(map), muted(blend(c.fg, c.end, 34)),
-          line(blend(c.end, c.fg, 14)), tile(blend(c.bg, c.fg, 6)), fill(blend(c.end, c.accent, 19)),
-          g(h, c, app.cfg.profile)
+    Surface(HWND h, HitMap& map, int cornerRadius = -1, POINT pointer = {-1, -1},
+            GlassShape glassShape = GlassShape::Rounded)
+        : mat(resolveGlass(app.cfg, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), bounds(h))),
+          c([&] {
+              auto p = palette(app.cfg);
+              p.bg = mat.bg;
+              p.end = mat.end;
+              p.fg = mat.fg;
+              p.accent = mat.accent;
+              return p;
+          }()),
+          dpi(GetDpiForWindow(h)), w(MulDiv(client(h).right, 96, dpi)),
+          ht(MulDiv(client(h).bottom, 96, dpi)), hit(map), muted(mat.muted), line(mat.line),
+          tile(mat.cardBg), fill(blend(mat.cardBg, mat.accent, 22)),
+          g(h, c, app.cfg.profile, cornerRadius >= 0 ? scale(cornerRadius, dpi) : -1, pointer, glassShape)
     {
         hit.boxes.clear();
     }
@@ -81,27 +94,48 @@ struct Surface
     {
         g.label(r(x, y, size, size), mark, px(font), color, true, true);
     }
-    unsigned tone(int n)const {
-        constexpr unsigned colors[]={0x80dccc,0x91bcff,0xe0acff,0xffcf89,0xff9dac};
-        return blend(colors[n%5],c.fg,c.fg<0x808080?54:4);
+    unsigned tone(int n) const
+    {
+        constexpr unsigned colors[] = {0x80dccc, 0x91bcff, 0xe0acff, 0xffcf89, 0xff9dac};
+        return blend(colors[n % 5], c.fg, c.fg < 0x808080 ? 54 : 4);
     }
-    void card(int x,int y,int width,int height,unsigned color,int radius=17){
-        if(app.cfg.shade && !lite()){
-            rect(x,y+2,width,height,blend(c.end,0,app.cfg.shade*5),radius);
-        }
-        rect(x,y,width,height,color,radius);
-        if(!lite()) rect(x+1,y+1,width-2,height-2,blend(color,c.fg,6),radius-1,1);
+    void card(int x, int y, int width, int height, unsigned color, int radius = 17, bool active = false,
+              bool hovered = false)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+        g.glassCard(r(x, y, width, height), color, px(radius), lite() ? 0 : app.cfg.shade, active,
+                    hovered || active, hovered);
     }
     void button(int id, int x, int y, int width, int height, const wstring& name, bool on = false,
                 bool symbol = false, int size = 13)
     {
         hit.add(id, r(x, y, width, height));
-        rect(x, y, width, height,
-             on                ? c.accent
-             : hit.hover == id ? fill
-                               : tile,
-             std::min({c.curve, height / 2, width==height ? 22:11}));
-        g.label(r(x, y, width, height), name, px(size), on ? c.bg : c.fg, true, symbol, true);
+        bool hovered = hit.hover == id;
+        int rad = std::min({c.curve, height / 2, width == height ? 22 : 12});
+        if (on)
+            g.pill(r(x, y, width, height), blend(c.accent, mat.rimTop, hovered ? 18 : 8), c.accent, px(rad),
+                   120, 240);
+        else
+            g.glassCard(r(x, y, width, height), hovered ? fill : tile, px(rad), 0, false, true, hovered);
+        g.label(r(x, y, width, height), name, px(size), on ? (colorLuminance(c.accent) > 0.48 ? 0x090d16 : 0xffffff) : c.fg,
+                true, symbol, true);
+    }
+    void gradientSlider(int x, int y, int width, int height, double frac)
+    {
+        g.gradientSlider(r(x, y, width, height), frac, mat.violetGlow, mat.cyanGlow, 0x34d399, 0xffffff);
+    }
+    void switchPill(int x, int y, int width, int height, bool on)
+    {
+        g.switchPill(r(x, y, width, height), on, mat.cyanGlow, c.fg);
+    }
+    void waveform(int x, int y, int width, int height, const float* levels, int count, bool active)
+    {
+        g.waveform(r(x, y, width, height), levels, count, mat.cyanGlow, mat.violetGlow, active);
+    }
+    void diamond(int cx, int cy, int radius)
+    {
+        g.diamond({px(cx), px(cy)}, px(radius), 0xeef6ff, mat.cyanGlow);
     }
     void image(const Item& item, int x, int y, int size)
     {
@@ -129,23 +163,18 @@ inline bool batterySavingMode()
 inline bool motionEnabled()
 {
     BOOL on = FALSE;
-    return !lite() && app.cfg.motion && !(app.cfg.profile == 1 && batterySavingMode()) &&
+    return !lite() && app.cfg.motion && !app.cfg.reducedMotion &&
+           !(app.cfg.profile == 1 && batterySavingMode()) &&
            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) && on;
 }
 inline UINT frameMs(HWND h = nullptr)
 {
-    if (app.cfg.profile != 2)
-        return 16;
-    DEVMODEW dm{sizeof dm};
-    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 60)
-        return UINT(std::clamp(1000 / int(std::min<DWORD>(144, dm.dmDisplayFrequency)), 7, 16));
-    (void)h;
-    return 10;
+    return motion::displayIntervalMs(h, app.cfg.profile);
 }
 void showOsd(const wchar_t* glyph, const wstring& label, int percent = -1, unsigned tint = 0);
 inline void darkTitle(HWND h)
 {
-    BOOL dark = palette(app.cfg).fg > 0x808080;
+    BOOL dark = resolveGlass(app.cfg).fg > 0x808080;
     DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
 }
 inline void reveal(HWND h, int opacity = 100, bool passive = false)
@@ -156,6 +185,11 @@ inline void reveal(HWND h, int opacity = 100, bool passive = false)
     if (!passive)
         SetForegroundWindow(h);
     UpdateWindow(h);
+    if (glassIsAttached(h))
+    {
+        glassSetOpacity(h, 1.0f, motionEnabled() ? app.cfg.motion : 0);
+        return;
+    }
     if (motionEnabled())
     {
         SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED);
@@ -167,11 +201,16 @@ inline void reveal(HWND h, int opacity = 100, bool passive = false)
 }
 inline void fade(HWND h)
 {
+    if (glassIsAttached(h))
+    {
+        KillTimer(h, 42);
+        return;
+    }
     auto t = GetTickCount64() - ULONG_PTR(GetPropW(h, L"AuraFade"));
     auto opacity = ULONG_PTR(GetPropW(h, L"AuraOpacity"));
-    double a = std::min(1.,double(t)/std::max(75,app.cfg.motion));
-    SetLayeredWindowAttributes(h,0,BYTE((200+55*(1-std::pow(1-a,3)))*opacity/100),LWA_ALPHA);
-    if(a>=1)
+    double a = std::min(1., double(t) / std::max(75, app.cfg.motion));
+    SetLayeredWindowAttributes(h, 0, BYTE((200 + 55 * (1 - std::pow(1 - a, 3))) * opacity / 100), LWA_ALPHA);
+    if (a >= 1)
     {
         KillTimer(h, 42);
         RemovePropW(h, L"AuraFade");

@@ -84,7 +84,8 @@ void paint(HWND h)
         if (a.click)
             map.add(100 + i, d.r(195, y, w - 16, 55));
         bool accent = selected == i;
-        d.card(195, y, w - 16, 55, accent ? blend(d.tile,d.tone(page),12) : map.hover == 100 + i ? d.line : d.tile, c.curve);
+        d.card(195, y, w - 16, 55, accent ? blend(d.tile, d.tone(page), 14) : map.hover == 100 + i ? d.fill : d.tile,
+               c.curve, accent, map.hover == 100 + i);
         int tw = w - (a.click ? 158 : 44);
         d.label(209, y + 4, tw, 24, a.name, 14, c.fg, true);
         d.label(209, y + 27, tw, 22, a.detail, 12, d.muted);
@@ -271,6 +272,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         stopHealth();
         registerDrop(h, false);
+        glassReleaseTransient(h);
         window = edit = nullptr;
         DeleteObject(font);
         DeleteObject(brush);

@@ -1,6 +1,7 @@
 #include "app.h"
 #include "hub.h"
 #include "devices.h"
+#include "experience.h"
 #include <powrprof.h>
 #include <wincrypt.h>
 namespace
@@ -78,6 +79,11 @@ bool action(HWND h, const Item& item)
     if (a == L"studio")
     {
         showStudio();
+        return true;
+    }
+    if (a == L"clip_enable")
+    {
+        showDetail(14);
         return true;
     }
     if (a == L"lock")

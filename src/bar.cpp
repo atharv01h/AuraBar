@@ -8,12 +8,146 @@ namespace
 constexpr int hoverTimer = 1, tipTimer = 2, hideTimer = 3;
 ULONGLONG pulseTime = 0;
 wstring pulsing;
+vector<Item> recentItems;
 int thickness()
 {
     auto& s = app.cfg;
     return s.layout == 3 ? std::min(s.barHeight, 44) : s.layout == 4 ? 48 : s.barHeight;
 }
+wstring dockFolderPath(int idx)
+{
+    return known(idx == 0 ? FOLDERID_Downloads : FOLDERID_Documents);
+}
+GlassShape dockShape(const Settings& s, bool vertical, bool hidden)
+{
+    return (!vertical && s.signatureCurve && s.layout && !hidden && !lite()) ? GlassShape::SculptedDock
+                                                                             : GlassShape::Rounded;
+}
+bool recycleHasItems()
+{
+    static ULONGLONG lastCheck = 0;
+    static bool nonEmpty = false;
+    ULONGLONG now = GetTickCount64();
+    if (now - lastCheck > 4000)
+    {
+        lastCheck = now;
+        SHQUERYRBINFO rb{sizeof rb};
+        nonEmpty = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rb)) && rb.i64NumItems > 0;
+    }
+    return nonEmpty;
+}
+bool dockShowSplit()
+{
+    return app.cfg.splitDesktop && app.cfg.edge == 0 && app.cfg.layout && !app.testing;
+}
+LRESULT CALLBACK pillCornerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    static HitMap leftHits, rightHits;
+    bool isRight = GetPropW(h, L"AuraSide") != nullptr;
+    HitMap& map = isRight ? rightHits : leftHits;
+    switch (msg)
+    {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEMOVE:
+        map.track(h, lp);
+        return 0;
+    case WM_MOUSELEAVE:
+        map.track(h, lp, true);
+        return 0;
+    case WM_PAINT: {
+        Surface d(h, map, 18);
+        auto& c = d.c;
+        if (!isRight)
+        {
+            d.hit.add(1, {0, 0, d.px(d.w), d.px(d.ht)});
+            d.glyph(10, 0, d.ht, L"\uE721", 15, map.hover > 0 ? c.accent : c.fg);
+            d.label(38, 0, d.w - 46, d.ht, L"Search", 13, map.hover > 0 ? c.fg : d.muted, false, false);
+        }
+        else
+        {
+            int rx = 10;
+            d.hit.add(1, {0, 0, d.px(d.w), d.px(d.ht)});
+            auto ds = devices();
+            d.glyph(rx, 0, d.ht, networkIcon(), 13, ds.radio == L"Off" ? d.muted : c.fg);
+            rx += 24;
+            d.glyph(rx, 0, d.ht, L"\uE702", 13, ds.bluetooth == L"On" ? c.accent : d.muted);
+            rx += 24;
+            d.glyph(rx, 0, d.ht, ds.muted ? L"\uE74F" : L"\uE995", 13, ds.muted ? d.muted : c.fg);
+            rx += 24;
+            auto bat = queryBattery(false);
+            if (bat.present || bat.acOnline)
+            {
+                bool plugged = bat.charging || bat.acOnline;
+                d.label(rx, 0, 34, d.ht,
+                        bat.present ? to_wstring(std::max(0, bat.percent)) + L"%" : L"AC", 11,
+                        plugged ? 0x34d399 : c.fg, true, true);
+                rx += 34;
+            }
+            int cw = d.w - rx - 8;
+            d.label(rx, 4, cw, 18, clockText(false), 12, c.fg, true, true);
+            d.label(rx, 21, cw, 15, dateText(), 10, d.muted, false, true);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (!isRight)
+            showPanel(false);
+        else
+            openFly(Home);
+        return 0;
+    case WM_RBUTTONUP:
+        if (isRight)
+            openFly(Inbox);
+        return 0;
+    case WM_NCDESTROY:
+        RemovePropW(h, L"AuraSide");
+        glassDetach(h);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+void syncCornerPills(Bar& b, RECT a)
+{
+    auto px = [&](int v) { return scale(v, b.dpi); };
+    bool want = dockShowSplit() && !b.vertical && !b.hidden && !b.suppressed;
+    if (!want)
+    {
+        if (b.pillLeft)
+            ShowWindow(b.pillLeft, SW_HIDE);
+        if (b.pillRight)
+            ShowWindow(b.pillRight, SW_HIDE);
+        return;
+    }
+    registerClass(L"AuraBar.CornerPill", pillCornerProc);
+    int m = px(app.cfg.margin);
+    auto place = [&](HWND& pw, bool right, int wDip, int hDip) {
+        if (!pw)
+        {
+            pw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"AuraBar.CornerPill",
+                                 L"AuraPill", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module(), nullptr);
+            if (pw && right)
+                SetPropW(pw, L"AuraSide", HANDLE(1));
+        }
+        if (!pw)
+            return;
+        int wPx = px(wDip), hPx = px(hDip);
+        int x = right ? (a.right - m - wPx) : (a.left + m);
+        int y = a.bottom - m - hPx;
+        SetWindowPos(pw, HWND_TOPMOST, x, y, wPx, hPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        shape(pw, hPx / 2, lite() ? 100 : app.cfg.opacity);
+        redraw(pw);
+    };
+    place(b.pillLeft, false, 128, 38);
+    place(b.pillRight, true, 212, 42);
+}
 } // namespace
+bool anyBarSuppressed()
+{
+    return std::any_of(app.bars.begin(), app.bars.end(), [](const auto& b) { return b->suppressed; });
+}
 void Bar::layout()
 {
     auto& s = app.cfg;
@@ -25,7 +159,8 @@ void Bar::layout()
     int stride = scale(std::min(s.icon, thickness() - 10) + s.gap, dpi);
     int maxLen = (vertical ? height(a) : width(a)) - 2 * pad;
     bool wide = !vertical && maxLen >= scale(600, dpi) && s.layout != 3 && s.layout != 6;
-    int start = scale(s.layout == 3 ? 5 : 10, dpi), pos = start;
+    int start = scale(s.signatureCurve && !vertical && s.layout ? 20 : s.layout == 3 ? 5 : 10, dpi), pos = start;
+    bool split = dockShowSplit() && !vertical;
     if (wide)
         stride = std::max(stride, scale(46, dpi));
     vector<Slot> out;
@@ -35,30 +170,31 @@ void Bar::layout()
         out.push_back({type, vertical ? box(0, pos, size, len) : box(pos, 0, len, size), index, label});
         pos += len;
     };
-    if (s.peek && !vertical)
+    if (s.peek && !vertical && !split)
         add(Cell::Peek, L"Show desktop", -1, scale(14, dpi));
-    add(Cell::Studio, L"Aura Studio");
-    if (s.hubButton)
+    if (!split)
+        add(Cell::Studio, L"Aura Studio");
+    if (s.hubButton && !split)
         add(Cell::Hub, L"Command Center · Drop here");
-    if (s.layout != 6 && s.clock)
+    if (s.layout != 6 && s.clock && !split)
         add(Cell::Clock, L"Calendar", -1,
             vertical ? size
                      : scale(s.format    ? (s.seconds ? 112 : 96)
                              : s.seconds ? 92
                                          : 82,
                              dpi));
-    if (s.tray)
+    if (s.tray && !split)
     {
         add(Cell::Tray, L"Control Center", -1, wide ? scale(56, dpi) : stride);
         add(Cell::Battery, L"Battery & Power", -1, wide ? scale(42, dpi) : stride);
     }
-    if (s.island)
+    if (s.island && !split)
         add(Cell::Island, L"Aura Island", -1, wide ? scale(62, dpi) : stride);
-    if (s.desktop)
+    if (s.desktop && !split)
         add(Cell::Desktop, L"Task View");
-    if (s.media)
+    if (s.media && !split)
         add(Cell::Media, L"Play or pause");
-    auto status = stats();
+    auto status = split ? L"" : stats();
     if (!vertical && s.layout != 6 && !status.empty())
         add(Cell::Status, status, -1, scale(int(status.size()) * 8 + 12, dpi));
     auto tail = std::move(out);
@@ -67,7 +203,7 @@ void Bar::layout()
     pos = start;
     if (s.start)
         add(Cell::Start, L"Start");
-    if (s.search)
+    if (s.search && !split)
         add(Cell::Search, L"Aura Search", -1, wide && s.skin ? scale(122, dpi) : stride);
     if (wide)
         pos += scale(9, dpi);
@@ -80,6 +216,27 @@ void Bar::layout()
     }
     int cap = std::max(0, (maxLen - pos - reserve - start - (wide ? scale(9, dpi) : 0)) / stride);
     int count = int(app.groups.size());
+    recentItems.clear();
+    if (s.dockRecents && s.recent)
+    {
+        for (auto& hItem : app.history)
+        {
+            if (hItem.kind != Kind::App && hItem.kind != Kind::Exe)
+                continue;
+            bool inGroups = std::any_of(app.groups.begin(), app.groups.end(),
+                                        [&](const Group& g) { return g.item.id == hItem.id; });
+            bool dup = std::any_of(recentItems.begin(), recentItems.end(),
+                                   [&](const Item& r) { return r.id == hItem.id; });
+            if (!inGroups && !dup)
+            {
+                recentItems.push_back(hItem);
+                if (recentItems.size() >= 2)
+                    break;
+            }
+        }
+    }
+    int extrasWanted = int(recentItems.size()) + (s.dockFolders ? 2 : 0) + (s.dockRecycle ? 1 : 0);
+    int extraSlots = cap > count ? std::min(extrasWanted, cap - count) : 0;
     int limit = count > cap ? std::max(0, cap - 1) : count;
     for (int i = 0; i < limit; i++)
     {
@@ -88,6 +245,20 @@ void Bar::layout()
     }
     if (count > limit)
         add(Cell::Overflow, L"More apps", limit);
+    int addedExtras = 0;
+    for (int ri = 0; ri < int(recentItems.size()) && addedExtras < extraSlots; ++ri, ++addedExtras)
+        add(Cell::Recent, recentItems[ri].name + L" (Recent)", ri);
+    if (s.dockFolders)
+    {
+        for (int fi = 0; fi < 2 && addedExtras < extraSlots; ++fi, ++addedExtras)
+            if (local(dockFolderPath(fi)))
+                add(Cell::Folder, fi == 0 ? L"Downloads" : L"Documents", fi);
+    }
+    if (s.dockRecycle && addedExtras < extraSlots)
+    {
+        add(Cell::Recycle, L"Recycle Bin");
+        ++addedExtras;
+    }
     if (wide)
         pos += scale(9, dpi);
     int length = s.layout == 0 ? maxLen : std::max(pos + reserve + start, maxLen * s.length / 100);
@@ -101,6 +272,9 @@ void Bar::layout()
     if(slots.size()!=out.size()) springs.clear();
     slots = std::move(out);
     springs.resize(slots.size());
+    animSlots.resize(slots.size());
+    for (size_t k = 0; k < slots.size(); ++k)
+        animSlots[k] = slots[k].r;
     if (previous != app.active)
     {
         previous = app.active;
@@ -118,6 +292,7 @@ void Bar::layout()
     if (!s.hide)
         hidden = false;
     collapse(hidden);
+    syncCornerPills(*this, a);
     if (!hidden && s.hide && hover < 0 && !GetPropW(h, L"Hiding"))
     {
         SetPropW(h, L"Hiding", HANDLE(1));
@@ -154,6 +329,10 @@ void Bar::collapse(bool shrink)
     if (suppressed)
     {
         ShowWindow(h, SW_HIDE);
+        if (pillLeft)
+            ShowWindow(pillLeft, SW_HIDE);
+        if (pillRight)
+            ShowWindow(pillRight, SW_HIDE);
         return;
     }
     auto old = bounds(h);
@@ -176,10 +355,10 @@ void Bar::arrange(RECT r){
     int radius =
         hidden || !s.layout ? 0 : scale(s.layout == 4 || s.layout == 2 ? thickness() / 2 : s.radius, dpi);
     int opacity = lite() ? 100 : s.layout == 7 ? 76 : s.opacity;
-    auto attr = MAKELONG(radius, opacity);
+    auto attr = MAKELONG(radius, opacity) ^ (LONG_PTR(dockShape(s, vertical, hidden)) << 24);
     if (reinterpret_cast<LONG_PTR>(GetPropW(h, L"shape")) != attr || !EqualRect(&r, &old))
     {
-        shape(h, radius, opacity);
+        shape(h, radius, opacity, dockShape(s, vertical, hidden));
         SetPropW(h, L"shape", reinterpret_cast<HANDLE>(LONG_PTR(attr)));
     }
 }
@@ -224,6 +403,42 @@ void Bar::advance(){
         if(abs(target-z.lift)<.004&&abs(z.speed)<.15) z={target,0};
         else moving=true;
     }
+    // Physics-based neighboring displacement around zoomed items
+    animSlots.resize(slots.size());
+    if (app.cfg.zoom && !lite() && !hidden && !slots.empty())
+    {
+        double totalBulge = 0.0;
+        vector<double> pad(slots.size(), 0.0);
+        for (size_t j = 0; j < slots.size(); ++j)
+        {
+            pad[j] = double(stride) * (app.cfg.lift * 0.005) * std::max(0.0, springs[j].lift);
+            totalBulge += pad[j];
+        }
+        double pivot = pointer.x >= 0 ? double(vertical ? pointer.y : pointer.x) : double((shown.right - shown.left) / 2);
+        double leftAccum = 0.0;
+        for (size_t j = 0; j < slots.size(); ++j)
+        {
+            RECT r = slots[j].r;
+            double cPos = vertical ? (r.top + r.bottom) * 0.5 : (r.left + r.right) * 0.5;
+            double halfPad = pad[j] * 0.5;
+            double shift = 0.0;
+            if (totalBulge > 0.5)
+                shift = (cPos < pivot ? -0.45 : 0.45) * pad[j] * 0.5 + (leftAccum - totalBulge * 0.5) * 0.16;
+            leftAccum += pad[j];
+            LONG ds = LONG(std::lround(std::clamp(shift, -double(stride) * 0.25, double(stride) * 0.25)));
+            if (vertical)
+                OffsetRect(&r, 0, ds);
+            else
+                OffsetRect(&r, ds, 0);
+            (void)halfPad;
+            animSlots[j] = r;
+        }
+    }
+    else
+    {
+        for (size_t j = 0; j < slots.size(); ++j)
+            animSlots[j] = slots[j].r;
+    }
     if (!moving && !travel && batteryPulseProgress() <= 0 && now - since >= ULONGLONG(app.cfg.motion) &&
         now - pulseTime >= 850)
         KillTimer(h, hoverTimer);
@@ -232,8 +447,15 @@ void Bar::advance(){
 void Bar::paint()
 {
     auto& s = app.cfg;
+    auto mat = resolveGlass(s, monitor, shown);
     auto c = palette(s);
-    Canvas draw(h, c, s.profile);
+    c.bg = mat.bg;
+    c.end = mat.end;
+    c.fg = mat.fg;
+    c.accent = mat.accent;
+    int pxRad = scale(s.layout == 4 || s.layout == 2 ? thickness() / 2 : s.radius, dpi);
+    Canvas draw(h, c, s.profile, hidden || !s.layout ? 0 : pxRad, pointer,
+                dockShape(s, vertical, hidden));
     auto px = [&](int v) { return scale(v, dpi); };
     auto r = client(h);
     if (hidden && !travel)
@@ -242,11 +464,11 @@ void Bar::paint()
         return;
     }
     int radius = px(s.layout == 4 || s.layout == 2 ? thickness() / 2 : s.radius);
-    if (s.border && s.layout)
-        draw.rect(r, blend(c.bg, c.fg, 26), radius, 2);
+    if (s.border && s.layout && (!glassAvailable() || !mat.liveHostBackdrop))
+        draw.rect(r, blend(c.bg, c.fg, 26), radius, 2, 160);
     auto muted = blend(c.fg, c.end, 23);
-    if (s.layout && s.border)
-        draw.rect(box(2, 1, width(r) - 4, height(r) - 3), blend(c.bg, c.fg, 10), radius, 1);
+    if (s.layout && s.border && (!glassAvailable() || !mat.liveHostBackdrop))
+        draw.rect(box(2, 1, width(r) - 4, height(r) - 3), blend(c.bg, c.fg, 10), radius, 1, 120);
     double progress = lite() || !s.motion ? 1. : std::min(1., double(GetTickCount64() - since) / s.motion);
     progress = 1. - pow(1. - progress, 3);
     int i = 0;
@@ -254,29 +476,41 @@ void Bar::paint()
     {
         bool over = i++ == hover;
         double f = springs[i-1].lift;
-        auto b = slot.r;
+        auto b = (i - 1 < int(animSlots.size())) ? animSlots[i - 1] : slot.r;
         auto inner = b;
         InflateRect(&inner, -px(vertical ? c.inset : 1), -px(vertical ? 1 : c.inset));
         if (s.layout == 5 || over)
-            draw.rect(inner, blend(c.bg, c.fg, 5 + int(12 * f)), px(c.curve));
+            draw.rect(inner, blend(c.bg, c.fg, 6 + int(14 * f)), px(c.curve), 0,
+                      over ? (120 + int(65 * f)) : 95);
         if (!vertical && i > 1 &&
             ((slot.type == Cell::App && slots[i - 2].type == Cell::Search) ||
-             (slots[i - 2].type == Cell::App && slot.type != Cell::App)))
+             (slot.type == Cell::Recent && slots[i - 2].type != Cell::Recent) ||
+             (slot.type == Cell::Folder && slots[i - 2].type != Cell::Folder) ||
+             ((slots[i - 2].type == Cell::App || slots[i - 2].type == Cell::Recent ||
+               slots[i - 2].type == Cell::Folder) &&
+              slot.type != Cell::App && slot.type != Cell::Recent && slot.type != Cell::Folder &&
+              slot.type != Cell::Overflow)))
             draw.rect(box(b.left - px(5), px(14), px(1), height(b) - px(28)), blend(c.end, c.fg, 22));
-        int icon = std::min(px(s.icon), std::min(width(b), height(b)) - px(6));
+        int icon = std::min(px(s.icon), std::min(width(b), height(b)) - px(10));
         if (s.zoom && !lite())
-            icon = std::min(std::min(width(b), height(b)) - px(10), icon + int(icon * s.lift * .01 * f));
+            icon = std::min(std::min(width(b), height(b)) - px(8), icon + int(icon * s.lift * .011 * f));
         int x = (b.left + b.right) / 2, y = (b.top + b.bottom) / 2;
         auto image = box(x - icon / 2, y - icon / 2, icon, icon);
         if (!vertical && s.zoom)
-            OffsetRect(&image, 0, -std::min(int(px(3) * f), std::max(0, int(image.top) - px(4))));
+            OffsetRect(&image, 0, -std::min(int(px(5) * f), std::max(0, int(image.top) - px(3))));
         if(over&&down>=0&&down!=hover&&slot.type==Cell::App)
             draw.rect(box(b.left+px(1),b.top+px(7),px(3),height(b)-px(14)),c.accent,px(2));
         wstring glyph;
         switch (slot.type)
         {
         case Cell::Start:
-            draw.icon(image, LoadIconW(module(), MAKEINTRESOURCEW(1)));
+            if (app.cfg.start == 1 && app.cfg.signatureCurve && !lite())
+            {
+                draw.rect(inner, blend(c.bg, mat.violetGlow, over ? 36 : 22), px(c.curve), 1, 200);
+                draw.diamond({x, y}, std::max(px(9), icon / 2), 0xeef6ff, mat.violetGlow);
+            }
+            else
+                draw.icon(image, LoadIconW(module(), MAKEINTRESOURCEW(1)));
             break;
         case Cell::Search:
             if (width(b) > px(100))
@@ -353,11 +587,11 @@ void Bar::paint()
                 draw.polygon(halo, 6, c.bg, 220);
                 draw.polygon(bolt, 6, light ? 0x052e16 : 0xffffff);
             }
-            else if (bat.acOnline && !bat.full)
+            else if (bat.acOnline)
             {
-                // Small AC badge separated from the battery cap by a 1px ring: plugged in, not charging.
+                // Small AC badge separated from the battery cap by a 1px ring: plugged in, not actively charging.
                 draw.rect(box(x + px(11), y - px(7), px(6), px(6)), c.bg, px(3));
-                draw.rect(box(x + px(12), y - px(6), px(4), px(4)), c.accent, px(2));
+                draw.rect(box(x + px(12), y - px(6), px(4), px(4)), chgCol, px(2));
             }
             break;
         }
@@ -408,7 +642,10 @@ void Bar::paint()
             auto& g = app.groups[slot.index];
             bool focused = std::find(g.windows.begin(), g.windows.end(), app.active) != g.windows.end();
             if (focused)
-                draw.rect(inner, blend(c.bg, c.accent, 12 + int(progress * 6)), px(c.curve));
+            {
+                draw.radialGlow({x, y}, px(24), mat.violetGlow, 72);
+                draw.rect(inner, blend(c.bg, mat.violetGlow, 24 + int(progress * 8)), px(c.curve), 1, 215);
+            }
             if (g.item.id == pulsing && GetTickCount64() - pulseTime < 850)
             {
                 double pt = double(GetTickCount64() - pulseTime) / 850.0;
@@ -436,8 +673,38 @@ void Bar::paint()
                                    : box(x - len / 2, b.bottom - px(6), len, px(3)),
                           active ? c.accent : blend(c.fg, c.end, 30), px(2));
                 if (g.windows.size() > 1)
-                    draw.rect(box(b.right - px(8), b.top + px(5), px(5), px(5)), c.accent, px(3));
+                {
+                    int pips = std::min<int>(3, int(g.windows.size()));
+                    for (int pi = 0; pi < pips; ++pi)
+                        draw.rect(box(b.right - px(10) + pi * px(3), b.top + px(5), px(2), px(4)), c.accent, px(1));
+                }
             }
+            break;
+        }
+        case Cell::Recent: {
+            if (slot.index >= 0 && slot.index < int(recentItems.size()))
+            {
+                auto& ri = recentItems[slot.index];
+                if (auto ico = itemIcon(ri))
+                    draw.icon(image, ico.get());
+                else
+                    glyph = L"\uE823";
+                draw.rect(box(x - px(2), b.bottom - px(6), px(4), px(2)), blend(c.fg, c.end, 55), 1);
+            }
+            break;
+        }
+        case Cell::Folder: {
+            draw.rect(inner, blend(c.bg, c.accent, over ? 26 : 14), px(c.curve), 1);
+            draw.label(b, slot.index == 0 ? L"\uE896" : L"\uE8B7", px(std::min(20, s.icon)),
+                       over ? c.accent : c.fg, true, true);
+            break;
+        }
+        case Cell::Recycle: {
+            bool hasTrash = recycleHasItems();
+            draw.rect(inner, blend(c.bg, hasTrash ? mat.cyanGlow : c.accent, over ? 26 : 12), px(c.curve), 1);
+            draw.label(b, L"\uE74D", px(std::min(20, s.icon)), over ? mat.cyanGlow : c.fg, true, true);
+            if (hasTrash)
+                draw.rect(box(x - px(2), b.bottom - px(6), px(4), px(2)), mat.cyanGlow, 1);
             break;
         }
         }
@@ -448,7 +715,7 @@ void Bar::paint()
 int Bar::hit(POINT p)
 {
     for (int i = 0; i < int(slots.size()); ++i)
-        if (inside(slots[i].r, p))
+        if (inside(i < int(animSlots.size()) ? animSlots[i] : slots[i].r, p))
             return i;
     return -1;
 }
@@ -458,7 +725,7 @@ void Bar::activate(int i, bool right)
     if (i < 0 || i >= int(slots.size()))
         return aboutMenu(h);
     auto slot = slots[i];
-    if (right && slot.type != Cell::App)
+    if (right && slot.type != Cell::App && slot.type != Cell::Folder && slot.type != Cell::Recycle)
         return aboutMenu(h);
     switch (slot.type)
     {
@@ -531,6 +798,80 @@ void Bar::activate(int i, bool right)
             switchTo(g.windows[0], true);
         break;
     }
+    case Cell::Recent:
+        if (slot.index >= 0 && slot.index < int(recentItems.size()))
+        {
+            auto item = recentItems[slot.index];
+            if (motionEnabled())
+            {
+                pulsing = item.id;
+                pulseTime = GetTickCount64();
+                SetTimer(h, hoverTimer, frameMs(h), nullptr);
+            }
+            openItem(h, item);
+        }
+        break;
+    case Cell::Folder: {
+        wstring fp = dockFolderPath(slot.index);
+        if (!local(fp))
+            break;
+        if (!right)
+        {
+            openItem(h, Item(slot.index == 0 ? L"Downloads" : L"Documents", fp, L"Folder", Kind::Folder));
+            break;
+        }
+        Menu m;
+        m.add(1, L"Open in File Explorer");
+        m.sep();
+        vector<wstring> files;
+        WIN32_FIND_DATAW fd{};
+        HANDLE ff = FindFirstFileW((fp + L"\\*").c_str(), &fd);
+        if (ff != INVALID_HANDLE_VALUE)
+        {
+            int scanned = 0;
+            do
+            {
+                if (scanned++ > 24)
+                    break;
+                if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
+                    continue;
+                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+                    continue;
+                files.push_back(fp + L"\\" + fd.cFileName);
+                m.add(10 + int(files.size()), safeMenu(fd.cFileName));
+                if (files.size() >= 8)
+                    break;
+            } while (FindNextFileW(ff, &fd));
+            FindClose(ff);
+        }
+        app.menu = true;
+        int cmd = m.show(h);
+        app.menu = false;
+        if (cmd == 1)
+            openItem(h, Item(slot.index == 0 ? L"Downloads" : L"Documents", fp, L"Folder", Kind::Folder));
+        else if (cmd >= 11 && cmd - 11 < int(files.size()))
+            openItem(h, Item(fs::path(files[cmd - 11]).filename().wstring(), files[cmd - 11], L"File", Kind::File));
+        break;
+    }
+    case Cell::Recycle: {
+        if (!right)
+        {
+            if (!app.testing)
+                ShellExecuteW(h, L"open", L"explorer.exe", L"shell:RecycleBinFolder", nullptr, SW_SHOWNORMAL);
+            break;
+        }
+        Menu m;
+        m.add(1, L"Open Recycle Bin");
+        m.add(2, L"Empty Recycle Bin...");
+        app.menu = true;
+        int cmd = m.show(h);
+        app.menu = false;
+        if (cmd == 1 && !app.testing)
+            ShellExecuteW(h, L"open", L"explorer.exe", L"shell:RecycleBinFolder", nullptr, SW_SHOWNORMAL);
+        else if (cmd == 2 && !app.testing && confirm(h, L"Permanently empty the Windows Recycle Bin?"))
+            SHEmptyRecycleBinW(h, nullptr, 0);
+        break;
+    }
     }
 }
 void dropped(Bar&, HDROP);
@@ -552,7 +893,13 @@ LRESULT CALLBACK barProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         hub::registerDrop(h, true);
         return 0;
     case WM_NCDESTROY:
+        if (b->pillLeft)
+            DestroyWindow(b->pillLeft);
+        if (b->pillRight)
+            DestroyWindow(b->pillRight);
+        b->pillLeft = b->pillRight = nullptr;
         hub::registerDrop(h, false);
+        glassDetach(h);
         break;
     case WM_DROPFILES: {
         POINT pt{};
@@ -604,7 +951,7 @@ LRESULT CALLBACK barProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             redraw(h);
             if (i >= 0)
             {
-                SetTimer(h, tipTimer, 480, nullptr);
+                SetTimer(h, tipTimer, 260, nullptr);
                 if (motionEnabled())
                     SetTimer(h, hoverTimer, frameMs(h), nullptr);
             }

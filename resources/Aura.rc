@@ -1,8 +1,8 @@
 #include <windows.h>
 1 ICON "Aura.ico"
 1 VERSIONINFO
-FILEVERSION 2,2,0,0
-PRODUCTVERSION 2,2,0,0
+FILEVERSION 3,0,0,0
+PRODUCTVERSION 3,0,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -13,8 +13,8 @@ BEGIN
    VALUE "CompanyName", "Atharv Hatwar"
    VALUE "FileDescription", "AuraBar - Created by Atharv Hatwar"
    VALUE "ProductName", "AuraBar"
-   VALUE "ProductVersion", "2.2.0"
-   VALUE "FileVersion", "2.2.0"
+   VALUE "ProductVersion", "3.0.0"
+   VALUE "FileVersion", "3.0.0"
    VALUE "LegalCopyright", "Created by Atharv Hatwar"
   END
  END

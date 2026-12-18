@@ -126,32 +126,64 @@ struct Menu
         AppendMenuW(h, MF_STRING | (check ? MF_CHECKED : 0), id, name.c_str());
     }
     void sep() { AppendMenuW(h, MF_SEPARATOR, 0, nullptr); }
-    int show(HWND owner);
+    int show(HWND owner, POINT* anchor = nullptr);
+};
+struct ControlModule
+{
+    int id = 0;
+    int span = 1; // 1 = 1x1 compact, 2 = 2x1 wide, 4 = 2x2 hero
+    bool operator==(const ControlModule&) const = default;
 };
 struct Settings
 {
-    int blur=2, lift=32, stiffness=60, easing=1, shade=2, centerWidth=448, dense=0;
+    int blur=2, lift=32, stiffness=60, easing=1, shade=2, centerWidth=468, dense=0;
     int sounds=0, volume=32, cues=4095, popupTime=5, corner=0, sources=31, urgent=1;
     int quiet=0, focusLength=25, schedule=0, beginHour=9, endHour=17, exceptions=0, activity=0;
     wstring wave;
     int syncTheme = 0, reserveSpace = 0;
     int tools = 127, privacy = 0, capacity = 32, ttl = 8, snapshot = 1, hubButton = 1, actionMask = 65535,
         actionFirst = 0;
-    int tint = -1, tintEnd = -1, highlight = -1, fontFamily = 0, length = 0, searchRadius = 20;
-    int theme = 0, profile = 1, layout = 1, edge = 0, align = 1, margin = 8, barHeight = 60, icon = 32,
-        gap = 16, radius = 21, opacity = 97, border = 1;
+    int tint = -1, tintEnd = -1, highlight = -1, fontFamily = 0, length = 0, searchRadius = 22;
+    int theme = 0, profile = 2, layout = 1, edge = 0, align = 1, margin = 10, barHeight = 62, icon = 34,
+        gap = 16, radius = 24, opacity = 92, border = 1;
     int clock = 1, tray = 1, start = 1, search = 1, running = 1, pinned = 1, desktop = 0, media = 0,
         battery = 0, ram = 0, cpu = 0, network = 0;
-    int zoom = 1, motion = 140, preview = 1, hide = 0, fullscreen = 1, allMonitors = 1, format = 0,
+    int zoom = 1, motion = 150, preview = 1, hide = 0, fullscreen = 1, allMonitors = 1, format = 0,
         hotkey = 0;
-    int searchWidth = 660, rows = 8, searchOpacity = 100, files = 1, recent = 1, commands = 0, font = 14,
+    int searchWidth = 740, rows = 8, searchOpacity = 96, files = 1, recent = 1, commands = 0, font = 14,
         accent = 0, indicator = 0;
     int priority = 1, folders = 1, contents = 0, category = 0, perGroup = 3, ordering = 0, compact = 0,
         placement = 0;
     int date = 0, seconds = 0, zone = 0, island = 0, peek = 1, showDate = 1, skin = 1, columns = 5;
+    // AuraBar 3.0 Liquid Glass, Menu Bar, AuraNotch, Dock, and Accessibility
+    int glassMode = 4;             // 0..7: Clear, Frosted, Dark, Light, Adaptive, Tinted, Performance, Transparent
+    int blurAmount = 68;           // 0..100
+    int refraction = 58;           // 0..100
+    int tintStrength = 42;         // 0..100
+    int specular = 74;             // 0..100
+    int menuBar = 1;               // 0..1 Top translucent menu bar
+    int menuAppActions = 1;        // 0..1 Active app quick actions in menu bar
+    int notch = 1;                 // 0..1 AuraNotch top assistant
+    int notchStyle = 0;            // 0=Adaptive, 1=Floating Pill, 2=Camera Bezel
+    int notchMonitors = 0;         // 0=Primary monitor, 1=All monitors
+    int notchFeatures = 1023;      // Bitmask of notch modules
+    int dockRecents = 1;           // 0..1 Recent apps divider on dock
+    int dockFolders = 1;           // 0..1 Folder shortcuts on dock
+    int clipHistory = 0;           // 0..1 Opt-in local clipboard history (disabled by default)
+    int reducedMotion = 0;         // 0..1
+    int reducedTransparency = 0;   // 0..1
+    int highContrast = 0;          // 0..1
+    int nightWarmth = 0;           // 0..100 Optional reversible warm display filter
+    int glow = 82;                 // 0..100 Signature purple/cyan ambient rim glow
+    int signatureCurve = 1;        // 0..1 Sculpted curved silhouettes + Aura diamond
+    int notchSize = 1;             // 0=Compact, 1=Standard, 2=Wide
+    int splitDesktop = 0;          // 0=Unified Dock, 1=Signature Split (Search + Center Dock + Status Pill)
+    int dockRecycle = 1;           // 0..1 Recycle Bin shortcut on dock
+    int gamingAutoPause = 1;       // 0..1 Pause monitoring/animations during fullscreen apps
     wstring portable;
     std::map<wstring, wstring> aliases;
     vector<int> tiles{0, 1, 5, 10, 4, 14};
+    vector<ControlModule> modules{{0, 2}, {1, 2}, {5, 1}, {10, 1}, {4, 1}, {12, 1}};
     vector<wstring> pins;
 };
 struct Option
@@ -178,7 +210,7 @@ struct Palette
 };
 // Existing indices retain their closest visual family across upgrades.
 inline constexpr Palette themes[] = {
-    {L"Moonstone", 0x101319, 0x202432, 0xf5f7ff, 0xb1baff, 16, 6, 0},
+    {L"Moonstone", 0x0a0d1c, 0x161a36, 0xf6f8ff, 0x8b5cf6, 18, 6, 0},
     {L"Obsidian", 0x141319, 0x24222e, 0xf6f3ff, 0xc8baff, 9, 5, 1},
     {L"Liquid Crystal", 0xdaf4fb, 0xf3f5ff, 0x132742, 0x075392, 20, 7, 0},
     {L"Minimal", 0xffffff, 0xf6f7f8, 0x192025, 0x17585a, 9, 5, 0},
@@ -211,13 +243,31 @@ inline const wchar_t* face(int i)
                                        L"Consolas"};
     return list[i];
 }
+enum class GlassShape
+{
+    Rounded = 0,
+    SculptedNotch = 1,
+    SculptedCrown = 2,
+    SculptedDock = 3
+};
 struct Canvas
 {
     struct Impl;
     std::unique_ptr<Impl> p;
-    Canvas(HWND, Palette, int);
+    Canvas(HWND, Palette, int, int cornerRadius = -1, POINT pointer = {-1, -1},
+           GlassShape glassShape = GlassShape::Rounded);
     ~Canvas();
     void rect(RECT, unsigned, int radius = 0, int outline = 0, int alpha = 255);
+    void glassCard(RECT, unsigned tint, int radius = 16, int elevation = 1, bool active = false,
+                   bool interactive = false, bool hovered = false);
+    void pill(RECT, unsigned topCol, unsigned botCol, int radius = 16, int outlineAlpha = 40,
+              int fillAlpha = 225);
+    void gradientSlider(RECT r, double frac, unsigned leftCol = 0x7c3aed, unsigned midCol = 0x22d3ee,
+                        unsigned rightCol = 0x34d399, unsigned knobCol = 0xffffff);
+    void switchPill(RECT r, bool on, unsigned accent, unsigned fg);
+    void waveform(RECT r, const float* levels, int count, unsigned leftCol, unsigned rightCol, bool active);
+    void diamond(POINT center, int radius, unsigned coreCol, unsigned glowCol);
+    void radialGlow(POINT center, int radius, unsigned color, int alpha = 32);
     void line(POINT a, POINT b, unsigned color, int thickness = 1, int alpha = 255);
     void polygon(const POINT* pts, int count, unsigned color, int alpha = 255);
     void ellipse(RECT, unsigned color, int outline = 0, int alpha = 255);
@@ -226,4 +276,7 @@ struct Canvas
     void icon(RECT, HICON);
 };
 void clearIconBitmaps();
-void shape(HWND, int, int);
+void shape(HWND, int, int, GlassShape = GlassShape::Rounded);
+double contrastRatio(unsigned a, unsigned b);
+double colorLuminance(unsigned c);
+int recommendProfile();

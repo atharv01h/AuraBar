@@ -2,18 +2,50 @@
 #include "ui.h"
 #include "devices.h"
 #include "search.h"
+#include "glass.h"
+#include "clip.h"
 #include <commdlg.h>
 #include <psapi.h>
+
 namespace
 {
-constexpr const wchar_t* pages[] = {L"Appearance",  L"Layout",      L"Sections",    L"Behavior",
-                                    L"Search",      L"Widgets",     L"Performance", L"Profiles",
-                                    L"About",       L"Fine tuning", L"Ranking",     L"Start & panels",
-                                    L"System tray", L"Themes",      L"App library"};
-constexpr const wchar_t* symbols[] = {L"\uE790", L"\uE8A1", L"\uECA5", L"\uE7C9", L"\uE721",
-                                      L"\uE9D9", L"\uE9D9", L"\uE8B7", L"\uE946", L"\uE771",
-                                      L"\uE8CB", L"\uE80F", L"\uE995", L"\uE790", L"\uE8F1"};
-constexpr int order[] = {13, 0, 9, 1, 2, 3, 4, 10, 14, 11, 12, 5, 6, 7, 8};
+constexpr const wchar_t* pages[] = {
+    L"Liquid Glass", L"Dock Layout",  L"Sections",    L"Behavior",      L"Search",
+    L"Widgets",      L"Performance",  L"Profiles",    L"About",         L"Fine tuning",
+    L"Ranking",      L"Start & panels", L"Control Center", L"Themes",    L"App library",
+    L"Menu Bar",     L"AuraNotch"};
+constexpr const wchar_t* symbols[] = {
+    L"\uE790", L"\uE8A1", L"\uECA5", L"\uE7C9", L"\uE721",
+    L"\uE9D9", L"\uE9D9", L"\uE8B7", L"\uE946", L"\uE771",
+    L"\uE8CB", L"\uE80F", L"\uE995", L"\uE790", L"\uE8F1",
+    L"\uE8A4", L"\uEC0A"};
+constexpr int order[] = {13, 0, 9, 1, 2, 3, 4, 10, 14, 11, 12, 5, 6, 7, 8, 15, 16};
+
+bool isSliderOpt(const Option& o)
+{
+    return o.hi - o.lo > 12;
+}
+bool isToggleOpt(const Option& o)
+{
+    return o.lo == 0 && o.hi == 1 && wstring(o.choices) == L"Off|On";
+}
+bool isSegmentOpt(const Option& o)
+{
+    return !isToggleOpt(o) && !isSliderOpt(o) && (o.hi - o.lo) >= 1 && (o.hi - o.lo) <= 3 && *o.choices;
+}
+
+struct SliderHit
+{
+    size_t optIdx;
+    RECT trackDip;
+};
+struct ToggleHit
+{
+    int id;
+    int value;
+    RECT boxDip;
+};
+
 struct Studio
 {
     int page = 13, dpi = 96;
@@ -22,7 +54,14 @@ struct Studio
     vector<Settings> undo;
     vector<HWND> controls;
     HWND nav = nullptr;
-    int px(int n) { return scale(n, dpi); }
+    vector<SliderHit> sliders;
+    vector<ToggleHit> segHits;
+    vector<ToggleHit> notchChips;
+    int dragSlider = -1;
+
+    int px(int n) const { return scale(n, dpi); }
+    int toDip(int pxVal) const { return MulDiv(pxVal, 96, dpi); }
+
     HWND add(const wchar_t* cls, const wchar_t* text, int x, int y, int w, int ht, int id, int style)
     {
         HWND h = CreateWindowExW(0, cls, text, WS_VISIBLE | WS_CHILD | WS_TABSTOP | style, px(x), px(y),
@@ -40,24 +79,56 @@ struct Studio
             undo.erase(undo.begin());
         undo.push_back(app.cfg);
     }
+
+    int rowStride() const
+    {
+        int count = 0;
+        for (const auto& o : settingsSchema)
+            if (o.page == page)
+                ++count;
+        return count >= 13 ? 30 : count >= 10 ? 35 : count >= 8 ? 41 : 47;
+    }
+
     void build()
     {
         for (auto h : controls)
             DestroyWindow(h);
         controls.clear();
-        int y = 117;
+        sliders.clear();
+        segHits.clear();
+        notchChips.clear();
+        dragSlider = -1;
+
+        int step = rowStride();
+        int rowH = step <= 31 ? 26 : step <= 36 ? 30 : 34;
+        int y = 104;
         for (size_t i = 0; i < settingsSchema.size(); ++i)
         {
             auto& o = settingsSchema[i];
             if (o.page != page)
                 continue;
-            if (o.lo == 0 && o.hi == 1 && wstring(o.choices) == L"Off|On")
+            if (isSliderOpt(o))
             {
-                button(app.cfg.*o.field ? L"On" : L"Off", 675, y, 108, 600 + int(i));
-                y += 51;
+                sliders.push_back({i, {505, y + rowH / 2 - 10, 725, y + rowH / 2 + 10}});
+                y += step;
                 continue;
             }
-            auto h = add(L"COMBOBOX", L"", 526, y, 260, 360, 100 + int(i),
+            if (isSegmentOpt(o))
+            {
+                int nSeg = o.hi - o.lo + 1;
+                int x0 = 492, totalW = 296, sw = (totalW - (nSeg - 1) * 4) / nSeg;
+                for (int k = 0; k < nSeg; ++k)
+                    segHits.push_back({int(i), o.lo + k, {x0 + k * (sw + 4), y + 2, x0 + k * (sw + 4) + sw, y + rowH - 2}});
+                y += step;
+                continue;
+            }
+            if (isToggleOpt(o))
+            {
+                button(app.cfg.*o.field ? L"On" : L"Off", 680, y, 108, 600 + int(i), rowH);
+                y += step;
+                continue;
+            }
+            auto h = add(L"COMBOBOX", L"", 522, y, 266, 340, 100 + int(i),
                          CBS_DROPDOWNLIST | CBS_HASSTRINGS | CBS_OWNERDRAWFIXED | WS_VSCROLL);
             controls.push_back(h);
             wstring choices = o.choices;
@@ -71,20 +142,34 @@ struct Studio
                     choices.erase(0, at + 1);
                 SendMessageW(h, CB_ADDSTRING, 0, LPARAM(label.c_str()));
             }
-            SendMessageW(h, CB_SETITEMHEIGHT, WPARAM(-1), px(26));
+            SendMessageW(h, CB_SETITEMHEIGHT, WPARAM(-1), px(rowH - 6));
             SendMessageW(h, CB_SETCURSEL, app.cfg.*o.field - o.lo, 0);
-            y += 51;
+            y += step;
         }
+
         if (page == 13)
         {
             for (int i = 0; i < 15; i++)
-                button(themes[i].name, 226 + (i % 3) * 192, 109 + i / 3 * 73, 181, 400 + i, 64);
-            button(L"Preview Search", 226, 490, 180, 20);
-            button(L"Control Center", 418, 490, 180, 21);
-            button(L"Preview Start", 610, 490, 180, 22);
+                button(themes[i].name, 226 + (i % 3) * 192, 106 + i / 3 * 73, 181, 400 + i, 64);
+            button(L"Preview Search", 226, 488, 180, 20);
+            button(L"Control Center", 418, 488, 180, 21);
+            button(L"Preview Start", 610, 488, 180, 22);
+        }
+        if (page == 16)
+        {
+            const wchar_t* nfLabels[] = {L"Media",     L"Charging", L"OSD",     L"Timers",   L"Calendar",
+                                         L"Downloads", L"Privacy",  L"AuraDrop", L"CPU/RAM", L"Clipboard"};
+            int cy = 328;
+            for (int k = 0; k < 10; ++k)
+            {
+                int col = k % 3, row = k / 3;
+                int x0 = 226 + col * 190, y0 = cy + row * 40;
+                notchChips.push_back({k, (app.cfg.notchFeatures >> k) & 1, {x0, y0, x0 + 180, y0 + 32}});
+            }
+            (void)nfLabels;
         }
         if (page == 6)
-            button(L"Refresh measurements", 237, 312, 202, 11);
+            button(L"Refresh telemetry", 226, 488, 196, 11);
         if (page == 7)
         {
             button(L"Import profile…", 236, 180, 235, 5);
@@ -101,8 +186,8 @@ struct Studio
         }
         if (page == 8)
         {
-            button(L"Open data folder", 236, 334, 194, 10);
-            button(L"Apply and edit tools", 445, 334, 195, 25);
+            button(L"Open data folder", 236, 344, 194, 10);
+            button(L"Command Center", 445, 344, 195, 25);
         }
         if (page == 4 || page == 10)
             button(L"Preview Search", 236, 490, 194, 20);
@@ -113,8 +198,8 @@ struct Studio
         }
         if (page == 12)
         {
-            button(L"Edit control tiles", 236, 451, 194, 23);
-            button(L"Preview calendar", 445, 451, 194, 24);
+            button(L"Edit control modules", 236, 451, 204, 23);
+            button(L"Preview calendar", 455, 451, 194, 24);
         }
         if (page == 14)
         {
@@ -139,6 +224,7 @@ struct Studio
             else if (!app.ready)
                 submit({}, false, true);
         }
+
         button(L"Undo", 225, 562, 90, 4);
         button(L"Cancel", 567, 562, 100, IDCANCEL);
         button(L"Apply", 681, 562, 109, IDOK);
@@ -146,6 +232,7 @@ struct Studio
         redraw(app.studio);
         redraw(nav);
     }
+
     void aliasText()
     {
         int n = int(SendDlgItemMessageW(app.studio, 70, CB_GETCURSEL, 0, 0));
@@ -154,6 +241,7 @@ struct Studio
         auto it = app.cfg.aliases.find(app.apps[n].id);
         SetDlgItemTextW(app.studio, 71, it == app.cfg.aliases.end() ? L"" : it->second.c_str());
     }
+
     void chooseFolder()
     {
         ComPtr<IFileOpenDialog> dlg;
@@ -174,80 +262,183 @@ struct Studio
         app.cfg.portable = dir;
         build();
     }
+
     void paint()
     {
         auto c = palette(app.cfg);
+        auto mat = resolveGlass(app.cfg);
+        c.bg = mat.bg;
+        c.end = mat.end;
+        c.fg = mat.fg;
+        c.accent = mat.accent;
+
         auto h = app.studio;
-        Canvas g(h, c, app.cfg.profile);
+        Canvas g(h, c, app.cfg.profile, 0);
         auto text = [&](int x, int y, int w, wstring s, int size = 14, bool bold = false,
-                        unsigned color = 0) {
-            g.label(box(px(x), px(y), px(w), px(32)), s, px(size), color ? color : c.fg, false, false, bold);
+                        unsigned color = 0, bool center = false) {
+            g.label(box(px(x), px(y), px(w), px(30)), s, px(size), color ? color : c.fg, center, false, bold);
         };
-        auto muted = blend(c.fg, c.end, 25);
-        g.rect(box(0, 0, px(199), px(615)), blend(c.bg, 0, 10));
-        g.icon(box(px(18), px(17), px(35), px(35)), LoadIconW(module(), MAKEINTRESOURCEW(1)));
-        text(62, 18, 134, L"Aura Studio", 18, true);
-        text(226, 21, 450, pages[page], 26, true);
-        text(227, 57, 568,
-             page == 13   ? L"Choose a theme and see it on your desktop."
+        auto muted = mat.muted;
+        g.rect(box(0, 0, px(204), px(615)), blend(c.bg, 0, 12));
+        g.line({px(204), 0}, {px(204), px(615)}, mat.line, 1, 140);
+        g.icon(box(px(18), px(17), px(34), px(34)), LoadIconW(module(), MAKEINTRESOURCEW(1)));
+        text(60, 18, 134, L"Aura Studio", 17, true);
+        text(226, 18, 450, pages[page], 25, true);
+        text(227, 54, 568,
+             page == 13   ? L"Choose a palette or switch Liquid Glass appearance modes."
              : page == 14 ? L"Local aliases and portable applications"
-                          : L"Changes preview live. Select Apply to save.",
-             14, false, muted);
-        int y = 116;
-        for (auto& o : settingsSchema)
-            if (o.page == page)
+             : page == 16 ? L"Customize AuraNotch geometry, monitor coverage, and active modules."
+                          : L"Changes preview live across AuraBar. Select Apply to save.",
+             13, false, muted);
+
+        int step = rowStride();
+        int rowH = step <= 36 ? 30 : 34;
+        int y = 104;
+        for (size_t i = 0; i < settingsSchema.size(); ++i)
+        {
+            const auto& o = settingsSchema[i];
+            if (o.page != page)
+                continue;
+            g.glassCard(box(px(222), px(y - 3), px(574), px(rowH + 4)), mat.cardBg, px(12), 0, false, false, false);
+            text(238, y + (rowH - 28) / 2, 250, o.title, 13, true);
+            y += step;
+        }
+
+        // Render interactive Direct2D Glass Sliders
+        for (const auto& sl : sliders)
+        {
+            const auto& o = settingsSchema[sl.optIdx];
+            int val = app.cfg.*o.field;
+            double frac = double(std::clamp(val, o.lo, o.hi) - o.lo) / std::max(1, o.hi - o.lo);
+            int tx0 = px(sl.trackDip.left), tx1 = px(sl.trackDip.right), ty = px((sl.trackDip.top + sl.trackDip.bottom) / 2);
+            int fillW = std::max(px(6), int(std::lround((tx1 - tx0) * frac)));
+            g.rect(box(tx0, ty - px(3), tx1 - tx0, px(6)), mat.line, px(3));
+            g.rect(box(tx0, ty - px(3), fillW, px(6)), c.accent, px(3));
+            int kx = tx0 + int(std::lround((tx1 - tx0) * frac));
+            g.ellipse(box(kx - px(8), ty - px(8), px(16), px(16)), c.accent);
+            g.ellipse(box(kx - px(5), ty - px(5), px(10), px(10)), 0xffffff);
+            text(732, toDip(ty) - 15, 58, to_wstring(val), 12, true, c.accent, true);
+        }
+
+        // Render interactive Segmented Controls
+        for (const auto& seg : segHits)
+        {
+            const auto& o = settingsSchema[seg.id];
+            bool active = app.cfg.*o.field == seg.value;
+            wstring choices = o.choices;
+            wstring lbl;
+            int idx = seg.value - o.lo;
+            for (int k = 0; k <= idx; ++k)
             {
-                g.rect(box(px(225), px(y - 6), px(570), px(45)), blend(c.bg, c.fg, 5), px(c.curve));
-                text(241, y, 270, o.title, 14, true);
-                y += 51;
+                auto at = choices.find(L'|');
+                lbl = choices.substr(0, at);
+                if (at != wstring::npos)
+                    choices.erase(0, at + 1);
             }
+            RECT r = box(px(seg.boxDip.left), px(seg.boxDip.top), px(width(seg.boxDip)), px(height(seg.boxDip)));
+            g.glassCard(r, active ? blend(mat.cardBg, c.accent, 28) : mat.cardBg, px(8), 0, active, true, false);
+            g.label(r, lbl, px(11), active ? c.accent : c.fg, true, false, active);
+        }
+
+        if (page == 16)
+        {
+            text(226, 296, 540, L"Active AuraNotch Capabilities", 14, true);
+            const wchar_t* nfLabels[] = {L"Media & Eq", L"Charging",  L"OSD Bars", L"Timer/Watch", L"Calendar",
+                                         L"Downloads",  L"Mic & Cam", L"AuraDrop", L"CPU / RAM",   L"Clipboard"};
+            for (size_t k = 0; k < notchChips.size(); ++k)
+            {
+                const auto& ch = notchChips[k];
+                bool on = (app.cfg.notchFeatures >> k) & 1;
+                RECT r = box(px(ch.boxDip.left), px(ch.boxDip.top), px(width(ch.boxDip)), px(height(ch.boxDip)));
+                g.glassCard(r, on ? blend(mat.cardBg, c.accent, 24) : mat.cardBg, px(10), 0, on, true, false);
+                RECT lr = box(r.left + px(12), r.top, width(r) - px(16), height(r));
+                g.label(lr, wstring(on ? L"✓  " : L"    ") + nfLabels[k], px(12), on ? c.accent : muted, false, false,
+                        on);
+            }
+        }
+        if (page == 15)
+        {
+            g.glassCard(box(px(222), px(214), px(574), px(94)), mat.cardBg, px(14), 0);
+            text(238, 224, 540, L"Adaptive Liquid Glass Menu Bar", 14, true);
+            text(238, 252, 540,
+                 L"Displays the Aura menu, foreground app shortcuts, and AuraNotch clearance.",
+                 12, false, muted);
+            text(238, 272, 540,
+                 L"Includes interactive system icons and immediate battery charger status.",
+                 12, false, muted);
+        }
         if (page == 12)
-            text(236, 411, 550, L"Use the pencil to reorder, add or remove controls.", 13, false, muted);
+            text(236, 411, 550, L"Switch to Edit mode in Control Center to drag, resize (1×1/2×1/2×2), or add modules.",
+                 13, false, muted);
         if (page == 14)
         {
             text(236, 115, 535, L"Application alias", 17, true);
             text(236, 300, 535, L"Portable application folder", 17, true);
-            text(236, 333, 535, app.cfg.portable.empty() ? L"No folder selected" : app.cfg.portable, 13,
-                 false, muted);
+            text(236, 333, 535, app.cfg.portable.empty() ? L"No folder selected" : app.cfg.portable, 13, false,
+                 muted);
             text(236, 424, 535, L"Only local .exe files directly inside this folder are indexed.", 13, false,
                  muted);
         }
         if (page == 6)
         {
+            const wchar_t* profNames[] = {L"Battery Saver", L"Performance", L"Balanced", L"Ultra"};
+            int rec = recommendProfile();
+            g.glassCard(box(px(222), px(304), px(574), px(170)), mat.cardBg, px(14), 0);
+            text(238, 314, 540,
+                 wstring(L"Recommended for your hardware: ") + profNames[std::clamp(rec, 0, 3)], 14, true,
+                 c.accent);
+            text(238, 344, 540,
+                 glassAvailable() ? L"AuraGlass Engine: DirectComposition + HostBackdrop Active"
+                                  : L"AuraGlass Engine: Software Compatibility Mode",
+                 13, false, c.fg);
             PROCESS_MEMORY_COUNTERS_EX2 m{};
             m.cb = sizeof m;
             if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),
                                      sizeof m))
             {
-                text(226, 176, 405,
-                     L"Private working set     " + to_wstring(m.PrivateWorkingSetSize / 1024) + L" KiB");
-                text(226, 212, 405,
-                     L"Private commit             " + to_wstring(m.PrivateUsage / 1024) + L" KiB");
-                text(226, 248, 405,
-                     L"Total working set        " + to_wstring(m.WorkingSetSize / 1024) + L" KiB");
+                text(238, 376, 540,
+                     L"Private Working Set: " + to_wstring(m.PrivateWorkingSetSize / 1024) +
+                         L" KiB    ·    Private Commit: " + to_wstring(m.PrivateUsage / 1024) + L" KiB",
+                     12, false, muted);
+                text(238, 404, 540,
+                     L"Total Working Set: " + to_wstring(m.WorkingSetSize / 1024) +
+                         L" KiB    ·    GDI / USER: " + to_wstring(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS)) +
+                         L" / " + to_wstring(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)),
+                     12, false, muted);
             }
         }
         if (page == 7)
         {
-            text(226, 111, 446, L"Profiles include appearance, behavior and search.");
-            text(226, 139, 446, L"Imports preserve your pins and disable commands.");
-            text(226, 305, 446, L"Apply writes a local backup of the last valid settings.");
+            text(226, 111, 446, L"Profiles include Liquid Glass, Menu Bar, Notch, Dock, and Search.");
+            text(226, 139, 446, L"Imports preserve your pins and disable shell commands.");
+            text(226, 305, 446, L"Apply writes an atomic backup of the last valid settings.");
         }
         if (page == 8)
         {
-            text(226, 118, 440, L"AuraBar   2.2.0   /   x64", 18, true);
-            text(226, 156, 440, L"AuraBar — Created and Developed by Atharv Hatwar");
-            text(226, 205, 440, L"Local search. No telemetry or automatic updates.");
-            text(226, 239, 440, L"Recovery shortcut    Ctrl + Alt + Shift + R");
-            text(226, 270, 440, L"Use the tray menu to restore the Windows taskbar.");
+            g.glassCard(box(px(222), px(108), px(574), px(214)), mat.cardBg, px(16), 0);
+            text(238, 120, 520, L"AuraBar 3.0  ·  Signature Glass Edition (x64)", 18, true);
+            text(238, 154, 520, L"Created and Developed by Atharv Hatwar", 14, true, c.accent);
+            text(238, 194, 520, L"Local search & privacy-first telemetry. No cloud or explorer injection.", 13);
+            text(238, 226, 520, L"Emergency Recovery Shortcut:  Ctrl + Alt + Shift + R", 13);
+            text(238, 258, 520,
+                 glassAvailable() ? L"Compositor: Windows.UI.Composition HostBackdrop + D2D1"
+                                  : L"Compositor: Software D2D Fallback",
+                 12, false, muted);
         }
 
-        g.rect(box(px(225), px(543), px(570), 1), blend(c.end, c.fg, 18));
-        text(339, 562, 214, themes[app.cfg.theme].name, 13, true, c.accent);
+        g.rect(box(px(225), px(543), px(570), 1), mat.line);
+        text(334, 564, 220, themes[app.cfg.theme].name, 13, true, c.accent);
     }
+
     void draw(const DRAWITEMSTRUCT& d)
     {
+        auto mat = resolveGlass(app.cfg);
         auto c = palette(app.cfg);
+        c.bg = mat.bg;
+        c.end = mat.end;
+        c.fg = mat.fg;
+        c.accent = mat.accent;
+
         auto dc = d.hDC;
         int save = SaveDC(dc);
         SetBkMode(dc, TRANSPARENT);
@@ -267,42 +458,45 @@ struct Studio
                       DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | (center ? DT_CENTER : 0));
         };
         auto r = d.rcItem;
-        bool on = d.itemState & ODS_SELECTED;
-        if (d.CtlType == ODT_LISTBOX && d.itemID < std::size(pages))
+        bool on = (d.itemState & ODS_SELECTED) != 0;
+        if (d.CtlType == ODT_LISTBOX && d.itemID < std::size(order))
         {
             int n = order[d.itemID];
-            fill(r, blend(c.bg, 0, 10));
+            fill(r, blend(c.bg, 0, 12));
             if (on)
-                fill(r, blend(c.bg, c.accent, 20), 11);
+                fill(r, blend(c.bg, c.accent, 22), 10);
             r.left += px(14);
-            auto f = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+            auto f = CreateFontW(-px(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
                                  L"Segoe Fluent Icons");
             SelectObject(dc, f);
             label(r, symbols[n], on ? c.accent : c.fg);
             SelectObject(dc, font);
             DeleteObject(f);
-            r.left += px(31);
+            r.left += px(28);
             label(r, pages[n], on ? c.accent : c.fg);
         }
         else if (d.CtlType == ODT_COMBOBOX && d.itemID != UINT(-1))
         {
             wchar_t txt[128]{};
             SendMessageW(d.hwndItem, CB_GETLBTEXT, d.itemID, LPARAM(txt));
-            fill(r, blend(c.bg, on ? c.accent : c.fg, on ? 20 : 10));
+            fill(r, blend(c.bg, on ? c.accent : c.fg, on ? 22 : 10));
             r.left += px(9);
             label(r, txt, c.fg);
         }
         else if (d.CtlType == ODT_BUTTON)
         {
-            fill(r, c.end);
+            fill(r, c.bg);
             if (d.CtlID >= 600 && d.CtlID < 600 + std::size(settingsSchema))
             {
                 auto& o = settingsSchema[d.CtlID - 600];
                 bool enabled = app.cfg.*o.field != 0;
-                fill(r, blend(c.bg, c.fg, 5));
-                label(box(px(2), 0, px(44), px(34)), enabled ? L"On" : L"Off", c.fg, true);
-                fill(box(px(52), px(5), px(46), px(24)), enabled ? c.accent : blend(c.bg, c.fg, 35), 12);
-                fill(box(px(enabled ? 77 : 55), px(8), px(18), px(18)), enabled ? c.bg : c.fg, 9);
+                fill(r, mat.cardBg);
+                label(box(px(4), 0, px(42), height(r)), enabled ? L"On" : L"Off", enabled ? c.accent : c.fg, true);
+                int pillH = std::min(px(22), height(r) - px(6));
+                int py0 = (height(r) - pillH) / 2;
+                fill(box(px(52), py0, px(46), pillH), enabled ? c.accent : blend(c.bg, c.fg, 30), 11);
+                fill(box(px(enabled ? 78 : 55), py0 + px(3), pillH - px(6), pillH - px(6)),
+                     enabled ? c.bg : 0xffffff, 9);
             }
             else if (d.CtlID >= 400 && d.CtlID < 415)
             {
@@ -324,7 +518,8 @@ struct Studio
             else
             {
                 bool primary = d.CtlID == IDOK;
-                fill(r, primary ? c.accent : blend(c.end, c.fg, on ? 21 : 9), 10);
+                bool active = (d.itemState & ODS_SELECTED) != 0;
+                fill(r, primary ? c.accent : blend(mat.cardBg, c.fg, active ? 18 : 8), 10);
                 label(r, title(d.hwndItem),
                       primary                        ? c.bg
                       : (d.itemState & ODS_DISABLED) ? blend(c.fg, c.end, 50)
@@ -336,6 +531,72 @@ struct Studio
         }
         RestoreDC(dc, save);
     }
+
+    void updateSliderAt(int idx, int clientX, bool rec)
+    {
+        if (idx < 0 || idx >= int(sliders.size()))
+            return;
+        const auto& sl = sliders[idx];
+        const auto& o = settingsSchema[sl.optIdx];
+        int dx = toDip(clientX);
+        double frac = double(dx - sl.trackDip.left) / std::max(1L, sl.trackDip.right - sl.trackDip.left);
+        frac = std::clamp(frac, 0.0, 1.0);
+        int next = o.lo + int(std::lround(frac * (o.hi - o.lo)));
+        if (next != app.cfg.*o.field)
+        {
+            if (rec)
+                record();
+            app.cfg.*o.field = next;
+            apply();
+            EnableWindow(GetDlgItem(app.studio, 4), TRUE);
+            redraw(app.studio);
+        }
+    }
+
+    bool mouseDown(POINT pt)
+    {
+        POINT dp{toDip(pt.x), toDip(pt.y)};
+        for (int i = 0; i < int(sliders.size()); ++i)
+        {
+            if (inside(sliders[i].trackDip, dp))
+            {
+                dragSlider = i;
+                SetCapture(app.studio);
+                updateSliderAt(i, pt.x, true);
+                return true;
+            }
+        }
+        for (const auto& seg : segHits)
+        {
+            if (inside(seg.boxDip, dp))
+            {
+                const auto& o = settingsSchema[seg.id];
+                if (app.cfg.*o.field != seg.value)
+                {
+                    record();
+                    app.cfg.*o.field = seg.value;
+                    apply();
+                    EnableWindow(GetDlgItem(app.studio, 4), TRUE);
+                    redraw(app.studio);
+                }
+                return true;
+            }
+        }
+        for (const auto& ch : notchChips)
+        {
+            if (inside(ch.boxDip, dp))
+            {
+                record();
+                app.cfg.notchFeatures ^= (1 << ch.id);
+                apply();
+                EnableWindow(GetDlgItem(app.studio, 4), TRUE);
+                redraw(app.studio);
+                return true;
+            }
+        }
+        return false;
+    }
+
     void transfer(bool save)
     {
         wchar_t path[2048]{};
@@ -348,24 +609,29 @@ struct Studio
         f.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
         if (!(save ? GetSaveFileNameW(&f) : GetOpenFileNameW(&f)))
             return;
-        if (!local(path) || !lower(path).ends_with(L".json") || lower(path) == lower(config().wstring()))
-            return warn(app.studio, L"Choose a local JSON profile outside the current settings file.");
-        Settings s = app.cfg;
         if (save)
         {
+            auto s = app.cfg;
             s.pins.clear();
             s.aliases.clear();
-            s.portable.clear();s.wave.clear();s.sounds=0;
+            s.portable.clear();
+            s.wave.clear();
+            s.sounds = 0;
             s.commands = 0;
             if (!saveSettings(path, s, false))
                 warn(app.studio, L"Cannot write the profile.");
+            return;
         }
-        else if (loadSettings(path, s, true))
+        auto pins = app.cfg.pins;
+        Settings imported = app.cfg;
+        if (loadSettings(path, imported, true))
         {
             record();
-            app.cfg = s;
+            app.cfg = imported;
+            app.cfg.pins = pins;
             apply();
             build();
+            EnableWindow(GetDlgItem(app.studio, 4), TRUE);
         }
         else
             warn(app.studio, L"Invalid or unsupported profile. Nothing changed.");
@@ -488,6 +754,7 @@ struct Studio
                 app.history.clear();
                 app.launches.clear();
             }
+            clipSyncListener(app.main);
             if (saved.portable != app.cfg.portable)
                 submit({}, false, true);
             DestroyWindow(app.studio);
@@ -564,6 +831,7 @@ struct Studio
         redraw(nav);
     }
 } studio;
+
 LRESULT CALLBACK studioProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     auto& s = studio;
@@ -574,10 +842,36 @@ LRESULT CALLBACK studioProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         s.paint();
         return 0;
-
+    case WM_LBUTTONDOWN:
+        if (s.mouseDown({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}))
+            return 0;
+        break;
+    case WM_MOUSEMOVE:
+        if (s.dragSlider >= 0 && (wp & MK_LBUTTON))
+        {
+            s.updateSliderAt(s.dragSlider, GET_X_LPARAM(lp), false);
+            return 0;
+        }
+        break;
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+        if (s.dragSlider >= 0)
+        {
+            if (msg == WM_LBUTTONUP)
+                ReleaseCapture();
+            s.dragSlider = -1;
+            return 0;
+        }
+        break;
     case WM_MEASUREITEM:
         reinterpret_cast<MEASUREITEMSTRUCT*>(lp)->itemHeight = s.px(28);
         return TRUE;
+    case WM_CTLCOLORLISTBOX: {
+        auto col = blend(resolveGlass(app.cfg).bg, 0, 12);
+        SetBkColor(HDC(wp), rgb(col));
+        SetDCBrushColor(HDC(wp), rgb(col));
+        return LRESULT(GetStockObject(DC_BRUSH));
+    }
     case WM_DRAWITEM:
         s.draw(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));
         return TRUE;
@@ -591,11 +885,13 @@ LRESULT CALLBACK studioProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         DeleteObject(s.font);
         s = Studio{};
         app.studio = nullptr;
+        glassReleaseTransient(h);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
 } // namespace
+
 void showStudio()
 {
     if (app.studio)
@@ -621,9 +917,9 @@ void showStudio()
                  width(r), height(r), SWP_NOZORDER);
     s.font = CreateFontW(-s.px(14), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
                          L"Segoe UI");
-    s.nav = s.add(L"LISTBOX", L"", 10, 68, 178, 540, 90,
+    s.nav = s.add(L"LISTBOX", L"", 10, 68, 184, 512, 90,
                   LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT);
-    SendMessageW(s.nav, LB_SETITEMHEIGHT, 0, s.px(36));
+    SendMessageW(s.nav, LB_SETITEMHEIGHT, 0, s.px(30));
     for (auto n : order)
         SendMessageW(s.nav, LB_ADDSTRING, 0, LPARAM(pages[n]));
     SendMessageW(s.nav, LB_SETCURSEL, 0, 0);

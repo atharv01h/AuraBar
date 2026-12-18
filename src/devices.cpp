@@ -1,4 +1,5 @@
 #include "devices.h"
+#include "notch.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Devices.Radios.h>
@@ -11,9 +12,57 @@ Icon albumArt()
 {
     return art;
 }
-void audioOpen(DeviceState&);
+namespace
+{
+unsigned sampleIconAccent(HICON ico)
+{
+    if (!ico)
+        return 0;
+    HDC scr = GetDC(nullptr), dc = CreateCompatibleDC(scr);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = 16;
+    bi.bmiHeader.biHeight = -16;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    unsigned best = 0;
+    if (bmp && bits)
+    {
+        auto old = SelectObject(dc, bmp);
+        DrawIconEx(dc, 0, 0, ico, 16, 16, 0, nullptr, DI_NORMAL);
+        GdiFlush();
+        auto* px = static_cast<const unsigned*>(bits);
+        unsigned bestScore = 0;
+        for (int i = 0; i < 256; ++i)
+        {
+            unsigned c = px[i];
+            int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+            int mx = std::max({r, g, b}), mn = std::min({r, g, b});
+            if (mx < 45 || mn > 220)
+                continue;
+            unsigned score = unsigned((mx - mn) * 2 + mx);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = (unsigned(r) << 16) | (unsigned(g) << 8) | unsigned(b);
+            }
+        }
+        SelectObject(dc, old);
+    }
+    if (bmp)
+        DeleteObject(bmp);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, scr);
+    return best;
+}
+} // namespace
+void audioOpen(DeviceState&, bool readBrightness);
 void audioRead(DeviceState&);
 void audioClose();
+void audioRebind(HWND);
+void audioReleaseBrightness();
 int currentLight();
 namespace
 {
@@ -131,6 +180,7 @@ winrt::fire_and_forget nowPlaying(HWND h, unsigned id)
         playingToken.revoke();
         session = manager.GetCurrentSession();
         art.reset();
+        state.artAccent = 0;
         state.title.clear();
         state.artist.clear();
         state.playing = false;
@@ -157,7 +207,10 @@ winrt::fire_and_forget nowPlaying(HWND h, unsigned id)
                     if (id != generation || token != trackVersion)
                         co_return;
                     if (stream && stream.Size() <= 4 * 1024 * 1024)
+                    {
                         art = decodeCover(reinterpret_cast<IUnknown*>(winrt::get_abi(stream)));
+                        state.artAccent = sampleIconAccent(art.get());
+                    }
                 }
             }
         }
@@ -228,6 +281,20 @@ bool mediaCommand(int op)
     toggleMedia(op);
     return true;
 }
+bool mediaSeek(int seconds)
+{
+    if (app.testing || !session || seconds < 0)
+        return false;
+    try
+    {
+        session.TryChangePlaybackPositionAsync(LONGLONG(seconds) * 10000000LL);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
 bool airplaneModeActive()
 {
     DWORD val = 0, sz = sizeof val;
@@ -259,29 +326,53 @@ bool deviceNotice(HWND h, WPARAM id, LPARAM data)
             nowPlaying(h, generation);
         else
         {
+            wstring oldBt = state.bluetooth;
             linkInfo();
             radioLabels();
+            if (!oldBt.empty() && !state.bluetooth.empty() && oldBt != state.bluetooth)
+                notchNotifyDevice(L"Bluetooth",
+                                  state.bluetooth == L"On" ? L"Radio turned on" : L"Radio turned off");
             redraw(h);
         }
     }
     catch (...)
     {
     }
+    redrawMenuBars();
+    redrawNotches();
     return true;
 }
 DeviceState devices()
 {
-    state.progress=-1;
-    if(session)try{
-        auto t=session.GetTimelineProperties();
-        auto length=(t.EndTime()-t.StartTime()).count();
-        auto pos=(t.Position()-t.StartTime()).count();
-        if(length>0)state.progress=int(std::clamp(100.*pos/length,0.,100.));
-    }catch(...){}
+    state.progress = -1;
+    state.positionSec = -1;
+    state.durationSec = -1;
+    if (session)
+        try
+        {
+            auto t = session.GetTimelineProperties();
+            auto length = (t.EndTime() - t.StartTime()).count();
+            auto pos = (t.Position() - t.StartTime()).count();
+            if (length > 0)
+            {
+                state.progress = int(std::clamp(100. * pos / length, 0., 100.));
+                state.durationSec = int(std::max<LONGLONG>(1, length / 10000000LL));
+                state.positionSec = std::clamp(int(pos / 10000000LL), 0, state.durationSec);
+            }
+        }
+        catch (...)
+        {
+        }
     return state;
 }
-void closeDevices()
+void closeDevices(bool force)
 {
+    if (!force && !app.quitting && !app.testing && !lite() && (app.cfg.menuBar || app.cfg.notch) && app.main)
+    {
+        audioReleaseBrightness();
+        audioRebind(app.main);
+        return;
+    }
     ++generation;
     sessionToken.revoke();
     titleToken.revoke();
@@ -297,23 +388,46 @@ void closeDevices()
     audioClose();
     state = DeviceState{};
 }
-void readDevices(HWND h, bool media)
+void startAmbientDevices(HWND h)
 {
+    if (!h || app.testing || lite() || !(app.cfg.menuBar || app.cfg.notch))
+        return;
     unsigned id = ++generation;
+    HWND target = app.main ? app.main : h;
     linkInfo();
     try
     {
-        networkToken = NetworkInformation::NetworkStatusChanged(
-            winrt::auto_revoke, [h, id](auto&&) { PostMessageW(h, update, id, 0); });
+        if (!networkToken)
+            networkToken = NetworkInformation::NetworkStatusChanged(
+                winrt::auto_revoke, [target, id](auto&&) { PostMessageW(target, update, id, 0); });
     }
     catch (...)
     {
     }
-    nowPlaying(h,id);
+    nowPlaying(target, id);
+    radios(target, id);
+    audioOpen(state, false);
+    audioRead(state);
+    audioRebind(target);
+}
+void readDevices(HWND h, bool media)
+{
+    unsigned id = ++generation;
+    HWND target = (!app.testing && !lite() && (app.cfg.menuBar || app.cfg.notch) && app.main) ? app.main : h;
+    linkInfo();
+    try
+    {
+        networkToken = NetworkInformation::NetworkStatusChanged(
+            winrt::auto_revoke, [target, id](auto&&) { PostMessageW(target, update, id, 0); });
+    }
+    catch (...)
+    {
+    }
+    nowPlaying(target, id);
     if (!media)
     {
-        radios(h, id);
-        audioOpen(state);
+        radios(target, id);
+        audioOpen(state, true);
         audioRead(state);
     }
     redraw(h);

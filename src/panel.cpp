@@ -15,6 +15,9 @@ struct Panel
     Query plan{Scope::All, L""};
     HitMap hits;
     vector<Item> results, files, extra;
+    wstring previewId;
+    Icon previewThumb;
+    wstring previewMeta;
     int px(int v) { return scale(v, dpi); }
     bool home() const { return plan.scope == Scope::All && plan.text.empty(); }
     void select(int i, bool user = true)
@@ -154,7 +157,49 @@ struct Panel
         if (id == 13)
         {
             if (!results.empty())
-                pin(results.front());
+                pin(results[std::clamp(selected, 0, int(results.size()) - 1)]);
+            redraw(app.panel);
+            return;
+        }
+        if (id == 15 && selected >= 0 && selected < int(results.size()))
+        {
+            const auto& x = results[selected];
+            wstring p = x.kind == Kind::Exe ? x.id.substr(4) : x.id;
+            if (!p.empty() && OpenClipboard(app.panel))
+            {
+                EmptyClipboard();
+                size_t bytes = (p.size() + 1) * sizeof(wchar_t);
+                if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes))
+                {
+                    if (void* dst = GlobalLock(mem))
+                    {
+                        memcpy(dst, p.c_str(), bytes);
+                        GlobalUnlock(mem);
+                        SetClipboardData(CF_UNICODETEXT, mem);
+                    }
+                    else
+                        GlobalFree(mem);
+                }
+                CloseClipboard();
+            }
+            return;
+        }
+        if (id == 16 && selected >= 0 && selected < int(results.size()))
+        {
+            const auto& x = results[selected];
+            wstring p = x.kind == Kind::Exe ? x.id.substr(4) : x.id;
+            wstring dir = fs::path(p).parent_path().wstring();
+            if (local(dir))
+            {
+                DestroyWindow(app.panel);
+                openItem(app.main, Item(fs::path(dir).filename().wstring(), dir, L"Folder", Kind::Folder));
+            }
+            return;
+        }
+        if (id == 49)
+        {
+            app.recentQueries.clear();
+            build();
             redraw(app.panel);
             return;
         }
@@ -242,6 +287,9 @@ struct Panel
             d.glyph(w / 2 - 24, ht / 2 - 28, 48, L"\uE721", 31, c.accent);
             d.label(16, ht / 2 + 24, w - 32, 36, msg, 16, c.fg, true, true);
         }
+        bool hasPreview = !home() && !results.empty() && w >= 660;
+        int listRight = hasPreview ? (w * 57 / 100) : (w - 18);
+        int lw = listRight - 18;
         if (home() && first == 0 && grid > 0 && ht >= 400)
         {
             d.label(25, y, w - 175, 30,
@@ -269,16 +317,17 @@ struct Panel
             }
             if (!start && !app.recentQueries.empty() && y + 38 < ht - 52)
             {
-                d.label(25, y, 120, 26, L"Recent", 12, d.muted, true);
+                d.label(25, y, 65, 26, L"Recent", 12, d.muted, true);
                 int rx = 95;
-                for (int ri = 0; ri < int(app.recentQueries.size()) && rx + 70 < w - 24; ++ri)
+                for (int ri = 0; ri < int(app.recentQueries.size()) && rx + 130 < w - 24; ++ri)
                 {
                     int rw = std::clamp(int(app.recentQueries[ri].size()) * 8 + 24, 58, 138);
-                    if (rx + rw > w - 22)
+                    if (rx + rw > w - 82)
                         break;
                     d.button(40 + ri, rx, y, rw, 26, app.recentQueries[ri], false, false, 11);
                     rx += rw + 6;
                 }
+                d.button(49, w - 76, y, 54, 24, L"Clear", false, false, 10);
                 y += 34;
             }
             if (y + 75 < ht - 48)
@@ -293,18 +342,21 @@ struct Panel
             bool pinable = a.kind == Kind::App || a.kind == Kind::Exe;
             d.label(25, y, 155, 26, L"Best match", 14, c.fg, true);
             y += 32;
-            hits.add(100, d.r(18, y, w - 36, 83));
-            d.card(18, y, w - 36, 83, selected==0? blend(d.fill,d.tone(0),8):d.tile, 19);
-          d.rect(19,y+27,4,29,d.tone(0),2);
+            hits.add(100, d.r(18, y, lw, 83));
+            d.card(18, y, lw, 83, selected == 0 ? blend(d.fill, d.tone(0), 8) : d.tile, 19);
+            d.rect(19, y + 27, 4, 29, d.tone(0), 2);
             d.image(a, 32, y + 15, 52);
-            int area = pinable ? 183 : a.kind == Kind::File ? 140 : 98;
-            d.label(94, y + 13, w - 94 - area - 8, 30, a.name, 18, c.fg, true);
-            d.label(94, y + 43, w - 94 - area - 8, 23, a.category, 13, d.muted);
-            d.button(100, w - area, y + 24, 60, 34, a.kind == Kind::Answer ? L"Copy" : L"Open", true);
-            if (pinable)
-                d.button(13, w - 115, y + 24, 35, 34, pinned(a.id) ? L"\uE77A" : L"\uE718", false, true, 16);
-            if (pinable || a.kind == Kind::File)
-                d.button(14, w - 72, y + 24, 36, 34, L"\uE712", false, true, 16);
+            int area = hasPreview ? 82 : (pinable ? 183 : a.kind == Kind::File ? 140 : 98);
+            d.label(94, y + 13, std::max(60, lw - 94 - area), 30, a.name, 17, c.fg, true);
+            d.label(94, y + 43, std::max(60, lw - 94 - area), 23, a.category, 12, d.muted);
+            if (!hasPreview)
+            {
+                d.button(100, w - area, y + 24, 60, 34, a.kind == Kind::Answer ? L"Copy" : L"Open", true);
+                if (pinable)
+                    d.button(13, w - 115, y + 24, 35, 34, pinned(a.id) ? L"\uE77A" : L"\uE718", false, true, 16);
+                if (pinable || a.kind == Kind::File)
+                    d.button(14, w - 72, y + 24, 36, 34, L"\uE712", false, true, 16);
+            }
             i++;
             y += 94;
         }
@@ -316,23 +368,109 @@ struct Panel
             auto group = categoryOf(a);
             if (!home() && group != previous && y + row + 24 <= ht - 51)
             {
-                d.label(25, y, w - 50, 23, tabs[int(group)], 13, d.muted, true);
+                d.label(25, y, lw - 12, 23, tabs[int(group)], 13, d.muted, true);
                 y += 24;
                 previous = group;
             }
-            hits.add(100 + i, d.r(18, y, w - 36, row - 2));
+            hits.add(100 + i, d.r(18, y, lw, row - 2));
             if (i == selected || hits.hover == 100 + i)
-                d.card(18, y, w - 36, row - 2, i == selected ? d.fill : d.tile, c.curve);
+                d.card(18, y, lw, row - 2, i == selected ? d.fill : d.tile, c.curve);
             d.image(a, 31, y + (row - 26) / 2, 26);
             bool path = (a.kind == Kind::File || a.kind == Kind::Folder) && row >= 48;
-            d.label(73, y + (path ? 2 : 0), w - 230, path ? 24 : row - 2, a.name, std::min(app.cfg.font, 16),
-                    c.fg, true);
+            int catReserve = hasPreview ? 96 : 155;
+            d.label(73, y + (path ? 2 : 0), std::max(60, lw - 73 - catReserve), path ? 24 : row - 2, a.name,
+                    std::min(app.cfg.font, 16), c.fg, true);
             if (path)
-                d.label(73, y + 23, w - 234, 20, fs::path(a.id).parent_path().wstring(), 11, d.muted);
-            d.label(w - 151, y, 127, row - 2, a.category, 12, d.muted, false, true);
+                d.label(73, y + 23, std::max(60, lw - 73 - catReserve), 20, fs::path(a.id).parent_path().wstring(),
+                        11, d.muted);
+            d.label(18 + lw - catReserve + 6, y, catReserve - 14, row - 2, a.category, 11, d.muted, false, true);
             y += row;
         }
         visible = std::max(1, i - first);
+
+        // Spotlight Live Preview Inspector Panel (Right Column)
+        if (hasPreview && selected >= 0 && selected < int(results.size()))
+        {
+            const auto& sel = results[selected];
+            int px0 = listRight + 14;
+            int pw = w - px0 - 18;
+            int py0 = 124;
+            int ph = ht - py0 - 58;
+            d.card(px0, py0, pw, ph, d.tile, 18);
+
+            if (previewId != sel.id)
+            {
+                previewId = sel.id;
+                previewThumb = itemThumbnail(sel);
+                previewMeta.clear();
+                wstring fpath = sel.kind == Kind::Exe ? sel.id.substr(4) : sel.id;
+                if ((sel.kind == Kind::File || sel.kind == Kind::Folder || sel.kind == Kind::Exe) && local(fpath))
+                {
+                    WIN32_FILE_ATTRIBUTE_DATA fad{};
+                    if (GetFileAttributesExW(fpath.c_str(), GetFileExInfoStandard, &fad))
+                    {
+                        SYSTEMTIME st{}, lst{};
+                        FileTimeToSystemTime(&fad.ftLastWriteTime, &st);
+                        SystemTimeToTzSpecificLocalTime(nullptr, &st, &lst);
+                        wchar_t dtBuf[48]{};
+                        swprintf_s(dtBuf, L"%04d-%02d-%02d %02d:%02d", lst.wYear, lst.wMonth, lst.wDay, lst.wHour,
+                                   lst.wMinute);
+                        if (sel.kind != Kind::Folder)
+                        {
+                            ULONGLONG bytes = (ULONGLONG(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                            wstring szStr = bytes >= 1048576
+                                                ? to_wstring(bytes / 1048576) + L" MB"
+                                                : to_wstring(std::max<ULONGLONG>(1, bytes / 1024)) + L" KB";
+                            previewMeta = szStr + L"  ·  Modified " + dtBuf;
+                        }
+                        else
+                            previewMeta = wstring(L"Folder  ·  ") + dtBuf;
+                    }
+                }
+            }
+
+            if (sel.kind == Kind::Answer)
+            {
+                d.rect(px0 + 18, py0 + 22, pw - 36, 92, blend(c.bg, c.accent, 14), 14);
+                d.label(px0 + 26, py0 + 36, pw - 52, 52, sel.name, 26, c.accent, true, true);
+                d.label(px0 + 20, py0 + 126, pw - 40, 26, sel.category, 13, d.muted, false, true);
+            }
+            else
+            {
+                int thumbSz = previewThumb ? 96 : 64;
+                int tx = px0 + (pw - thumbSz) / 2;
+                int ty = py0 + 22;
+                if (previewThumb)
+                    d.g.icon(d.r(tx, ty, thumbSz, thumbSz), previewThumb.get());
+                else
+                {
+                    d.rect(tx - 8, ty - 6, thumbSz + 16, thumbSz + 12, blend(c.bg, c.accent, 12), 16);
+                    d.image(sel, tx, ty, thumbSz);
+                }
+                int textY = ty + thumbSz + 16;
+                d.label(px0 + 16, textY, pw - 32, 28, sel.name, 16, c.fg, true, true);
+                d.label(px0 + 16, textY + 28, pw - 32, 22, sel.category, 12, c.accent, false, true);
+                wstring detailPath = sel.kind == Kind::Exe ? sel.id.substr(4) : sel.id;
+                if (!previewMeta.empty())
+                    d.label(px0 + 16, textY + 52, pw - 32, 20, previewMeta, 11, d.muted, false, true);
+                if (sel.kind == Kind::File || sel.kind == Kind::Folder || sel.kind == Kind::Exe)
+                    d.label(px0 + 16, textY + 74, pw - 32, 34, detailPath, 10, d.muted, false, true);
+            }
+
+            // Inspector Quick Actions
+            bool pinable = sel.kind == Kind::App || sel.kind == Kind::Exe;
+            bool hasLoc = sel.kind == Kind::File || sel.kind == Kind::Exe;
+            int ay = py0 + ph - 52;
+            d.button(100 + selected, px0 + 16, ay, pinable || hasLoc ? (pw - 40) / 2 : (pw - 32), 36,
+                     sel.kind == Kind::Answer ? L"Copy result" : L"Open", true);
+            if (pinable)
+                d.button(13, px0 + 24 + (pw - 40) / 2, ay, (pw - 40) / 2, 36,
+                         pinned(sel.id) ? L"Unpin from Dock" : L"Pin to Dock");
+            else if (hasLoc)
+                d.button(16, px0 + 24 + (pw - 40) / 2, ay, (pw - 40) / 2, 36, L"Open folder");
+            if (hasLoc || sel.kind == Kind::Folder)
+                d.button(15, px0 + 16, ay - 42, pw - 32, 32, L"Copy full path", false, false, 11);
+        }
         if (selected >= i && i > first)
         {
             first = selected;
@@ -485,6 +623,7 @@ LRESULT CALLBACK panelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         DeleteObject(p.bg);
         p = Panel{};
         app.panel = nullptr;
+        glassReleaseTransient(h);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -572,6 +711,14 @@ void showPanel(bool start)
     setting(L"Personalization", L"personalization");
     setting(L"Bluetooth", L"bluetooth");
     setting(L"Wi-Fi", L"network-wifi");
+    setting(L"Network & Internet", L"network-status");
+    setting(L"Privacy & Security", L"privacy");
+    setting(L"Apps & Features", L"appsfeatures");
+    setting(L"Storage", L"storagesense");
+    setting(L"Power & Battery", L"powersleep");
+    setting(L"Focus & Notifications", L"notifications");
+    setting(L"Accessibility", L"easeofaccess-display");
+    setting(L"Time & Language", L"dateandtime");
     setting(L"Windows Update", L"windowsupdate");
     for (auto name : {L"control.exe", L"taskmgr.exe", L"notepad.exe", L"calc.exe"})
     {

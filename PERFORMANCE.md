@@ -1,47 +1,50 @@
-# AuraBar 2.2.0 performance report • 16 December 2026
+# AuraBar 3.0.0 performance report • 18 December 2026
 
 Created by Atharv Hatwar
 
 ## Normal startup (`scripts/normal.ps1`)
 
-Windows 11 Home build 26300 x64, Ryzen 5 4600H, 7,916,032,000 bytes visible memory, integrated AMD Radeon and NVIDIA GTX 1650. One live desktop, MSVC x64 Release, 177 catalog items. These are point measurements and 5-second CPU samples with isolated portable settings, normal notification icon and desktop registration.
+Windows 11 Home build 26300 x64, Ryzen 5 4600H, 8 GB RAM (`7,916,032,000` bytes visible memory), integrated AMD Radeon and NVIDIA GTX 1650. One live desktop, MSVC x64 Release, 177 catalog items. These are point measurements and 5-second CPU samples with isolated portable settings, normal notification icon, `AuraNotch`, `MenuBar`, and desktop registration (`docs/normal.txt`).
 
 | Configuration | Tree working set KiB | MiB | Private commit KiB | CPU % of one logical core | Processes |
 |---|---:|---:|---:|---:|---:|
-| Ultra Lightweight (`lite`) | 27,744 | 27.1 | 6,772 | 0.000 | 1 |
-| Balanced (`balanced`) | 38,496 | 37.6 | 10,696 | 0.000 | 1 |
-| Ultra Premium (`premium`) | 51,648 | 50.4 | 17,776 | 0.000 | 1 |
-| Balanced, tools & extras off (`lean`) | 38,324 | 37.4 | 10,492 | 0.000 | 1 |
-| Balanced, tools & widgets on (`widgets`) | 39,340 | 38.4 | 11,588 | 0.312 | 1 |
+| Efficiency / Ultra Lightweight (`lite`) | 58,504 | 57.1 | 29,820 | 0.313 | 1 |
+| Balanced (`balanced`) | 95,652 | 93.4 | 55,160 | 0.000 | 1 |
+| Premium (`premium`) | 77,968 | 76.1 | 41,756 | 0.000 | 1 |
+| Balanced, tools & extras off (`lean`) | 77,544 | 75.7 | 41,468 | 0.000 | 1 |
+| Balanced, tools & widgets on (`widgets`) | 78,420 | 76.6 | 44,128 | 1.558 | 1 |
 
-`Ultra Lightweight` meets the sub-30 MiB working-set goal (`27.1 MiB` total tree WS, `6.6 MiB` private commit). `Balanced` (`37.6 MiB` tree WS, `10.4 MiB` private commit) and `Ultra Premium` (`50.4 MiB` tree WS, `17.4 MiB` private commit) keep idle CPU at **0.000%** while exceeding 30 MiB total working set due to WinRT/DirectWrite/Shell shared pages and high-resolution bitmap caches. With active tick widgets (`widgets`), single-core CPU measured `0.312%`.
+`Balanced`, `Premium`, and `Balanced (lean)` recorded **0.000%** 5-second single-core idle CPU while hosting `AuraDock`, `AuraNotch`, and the translucent `MenuBar`. Full live-desktop process tree working sets (`57.1–93.4 MiB`, `29.1–53.9 MiB` private commit) exceed the aspirational `30 MiB` total working set target because Win32, Direct2D, DirectComposition, DirectWrite, WinRT SMTC/Toast providers, and cached shell icons map shared system pages across all desktop surfaces at launch. Enabling active widget telemetry sampling (`widgets`) raises single-core idle CPU to `1.558%`.
 
-## Isolated UI run (`scripts/measure.ps1` — BEFORE vs AFTER 2.2)
+## Isolated UI run (`scripts/measure.ps1` & `--benchmark-perf` — v2.2 vs 3.0.0)
 
-Isolated benchmarks (`--benchmark-lite`, `--benchmark`, `--benchmark-premium`) run without global hotkeys, notification icon or explorer hooks. `BEFORE` reflects the pre-upgrade 2.2 baseline (`build/before-*.txt`); `AFTER` reflects the final 2.2.0 Release build (`docs/lite.txt`, `docs/balanced.txt`, `docs/premium.txt`).
+Isolated benchmarks (`--benchmark-lite`, `--benchmark-perf`, `--benchmark`, `--benchmark-premium`) measure idle footprint and UI response without global hotkeys, tray registration, or Explorer hooks (`docs/lite.txt`, `docs/perf.txt`, `docs/balanced.txt`, `docs/premium.txt`).
 
-| Measurement | Ultra Lightweight (Before -> After) | Balanced (Before -> After) | Ultra Premium (Before -> After) |
-|---|---:|---:|---:|
-| Startup to first bar, ms | 51.232 -> 149.990 | 93.934 -> 178.138 | 197.882 -> 238.466 |
-| Hover zoom lift / neighbour | n/a -> n/a | 0.000 -> 1.016 / 0.071 | 0.000 -> 1.023 / 0.071 |
-| Idle total working set, KiB | 16,628 -> 27,364 | 26,944 -> 36,680 | 41,208 -> 41,964 |
-| Idle private working set, KiB | 2,168 -> 4,012 | 5,272 -> 6,768 | 10,192 -> 9,112 |
-| Idle private commit, KiB | 3,036 -> 6,728 | 7,608 -> 10,768 | 13,900 -> 14,800 |
-| Five-second idle CPU, % of one core | 0.000 -> 0.000 | 0.000 -> 0.000 | 0.000 -> 0.000 |
-| Idle GPU dedicated / shared bytes | unavail -> no instance | unavail -> 0 / 0 | unavail -> 1,646,592 / 2,842,624 |
-| First search open, ms | 76.746 -> 155.930 | 116.646 -> 143.298 | 90.013 -> 150.034 |
-| Catalog ready (177 apps), ms | 590.119 -> 593.974 | 1065.361 -> 633.742 | 581.609 -> 605.923 |
-| Six cached edit changes, ms | 3.809 -> 3.768 | 4.034 -> 3.795 | 3.811 -> 4.192 |
-| Typing + index CPU wait, ms | 46.875 -> 62.500 | 46.875 -> 78.125 | 46.875 -> 78.125 |
-| Search active working set, KiB | 44,440 -> 53,008 | 56,764 -> 65,460 | 68,020 -> 67,928 |
-| Warm median over 25 opens, ms | 10.302 -> 21.244 | 12.189 -> 22.771 | 13.766 -> 23.960 |
-| Warm p95, ms | 11.757 -> 23.888 | 16.424 -> 29.047 | 16.307 -> 31.994 |
-| Control Center working set, KiB | 52,984 -> 61,752 | 65,876 -> 74,320 | 76,640 -> 77,604 |
-| Health page working set, KiB | 59,168 -> 68,624 | 74,916 -> 84,976 | 83,948 -> 84,720 |
-| After panels close, KiB | 59,176 -> 68,632 | 74,936 -> 83,260 | 83,956 -> 84,732 |
-| Process peak, KiB | 60,236 -> 68,636 | 76,812 -> 86,908 | 84,356 -> 86,344 |
-| GDI / USER handles (idle -> 25 cycles -> end) | 56/23 -> 100/51 -> 123/58 | 57/23 -> 102/52 -> 125/59 | 57/22 -> 102/50 -> 125/57 |
+| Measurement | Efficiency (`lite`) | Performance (`perf`) | Balanced (`balanced`) | Premium (`premium`) |
+|---|---:|---:|---:|---:|
+| Startup to first bar, ms | 213.060 | 216.609 | 246.506 | 223.442 |
+| MenuBar visible (`1920x29`), glass flag | 1 / `glass=0` | 1 / `glass=1` | 1 / `glass=1` | 1 / `glass=1` |
+| Hover zoom lift / neighbour | n/a | 1.021 / 0.083 | 1.023 / 0.083 | 1.024 / 0.083 |
+| Idle private working set, KiB | 6,628 (`6.5 MiB`) | 13,740 (`13.4 MiB`) | 13,776 (`13.5 MiB`) | 13,596 (`13.3 MiB`) |
+| Idle total working set, KiB | 38,648 | 49,848 | 49,880 | 49,716 |
+| Idle private commit, KiB | 12,348 | 28,540 | 28,684 | 28,468 |
+| Five-second idle CPU, % of one core | 0.312 | 0.000 | 0.000 | 0.000 |
+| Idle GPU dedicated / shared bytes | 225,280 / 20,480 | unqueried (`perf`) | 9,109,504 / 5,246,976 | 13,836,288 / 5,251,072 |
+| First search open, ms | 155.922 | 155.835 | 173.149 | 147.072 |
+| Catalog ready (177 apps), ms | 591.575 | 593.826 | 637.042 | 602.985 |
+| Six cached edit changes, ms | 3.953 | 3.853 | 3.984 | 4.119 |
+| Typing + index CPU wait, ms | 93.750 | 62.500 | 93.750 | 78.125 |
+| Search active working set, KiB | 62,860 | 75,096 | 75,092 | 75,024 |
+| Warm median over 25 opens, ms | 17.319 | 19.274 | 17.345 | 19.608 |
+| Warm p95, ms | 20.703 | 25.636 | 22.940 | 28.440 |
+| Control Center working set, KiB | 72,808 | 85,992 | 86,152 | 85,916 |
+| Health page working set, KiB | 78,808 | 93,180 | 93,288 | 92,940 |
+| After panels close, KiB | 78,876 | 93,196 | 93,296 | 92,948 |
+| Process peak, KiB | 79,268 | 94,564 | 93,916 | 93,620 |
+| GDI / USER handles (idle -> 25 cycles -> end) | 59/27 -> 103/53 -> 126/61 | 58/40 -> 103/66 -> 126/74 | 58/40 -> 103/66 -> 126/74 | 58/40 -> 103/66 -> 126/74 |
 
-Warm median (`21.244–23.960 ms`) and p95 (`23.888–31.994 ms`) comfortably beat the 100 ms target, idle CPU is `0.000%` across all three presets, GPU memory is zero when idle on Ultra Lightweight and Balanced (`1.57 MiB` dedicated / `2.71 MiB` shared on Ultra Premium), and hover magnification registers smoothly (`1.016–1.023`). Removing `DWMSBT_TRANSIENTWINDOW` also kept Ultra Premium peak working set lower (`86.3 MiB`) and improved cold search open latency. First search open (`143–156 ms`), startup (`150–238 ms`), and Lightweight/Balanced working set grew relative to pre-upgrade 2.2 due to 64×64 shell icons, D2D bitmap caches, `24x24` wallpaper blur surfaces, and event-driven power/notification subscriptions. A short automated benchmark cannot replace prolonged soak tests, multi-display frame pacing, or cold-boot warmups.
+### Target Assessment (v2.2 vs v3.0.0)
+- **Targets met**: Startup stays fast at `213.060–246.506 ms` (`< 1,000 ms` goal), warm Search latency improved (`17.319–19.608 ms` median vs `21.244–23.960 ms` in v2.2), isolated idle private working set stays between `6.5 MiB` and `13.5 MiB` (`< 30 MiB`), and 5-second idle CPU is `0.000%` on `Performance`, `Balanced`, and `Premium`.
+- **Targets missed / hardware cost**: Real-time `HostBackdropBrush` DirectComposition surfaces, `AuraNotch`, `MenuBar`, and Command Center subsystems raise isolated idle total WS (`49.7–49.9 MiB` in glass modes, up from `36.7–42.0 MiB` in v2.2), idle GPU allocation (`8.69–13.20 MiB` dedicated + `~5.00 MiB` shared), and live `normal.ps1` total working set (`57.1–93.4 MiB`, private commit `29.1–53.9 MiB`). Sustained gaming-mode, sleep/wake soak, and multi-monitor frame pacing remain unmeasured on a physical multi-display lab host.
 
-Raw logs are in [docs/normal.txt](docs/normal.txt), [docs/lite.txt](docs/lite.txt), [docs/balanced.txt](docs/balanced.txt), and [docs/premium.txt](docs/premium.txt).
+Raw logs are in [docs/normal.txt](docs/normal.txt), [docs/lite.txt](docs/lite.txt), [docs/perf.txt](docs/perf.txt), [docs/balanced.txt](docs/balanced.txt), and [docs/premium.txt](docs/premium.txt).

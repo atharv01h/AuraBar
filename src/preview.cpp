@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "devices.h"
+#include "notch.h"
 namespace {
 struct View{ HWND window; DWORD pid; wstring caption; HTHUMBNAIL live=nullptr; };
 vector<View> views;
@@ -48,6 +49,7 @@ LRESULT CALLBACK osdProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         osdWnd = nullptr;
+        glassReleaseTransient(h);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -55,7 +57,14 @@ LRESULT CALLBACK osdProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 void showOsd(const wchar_t* glyph, const wstring& label, int percent, unsigned tint)
 {
-    if (app.testing || app.locked || app.quitting || lite() || app.bars.empty() ||
+    if (app.testing || app.locked || app.quitting || lite())
+        return;
+    if (app.cfg.notch && (app.cfg.notchFeatures & NotchOsd) && primaryNotchHandle())
+    {
+        notchNotifyOsd(glyph, label, percent, tint);
+        return;
+    }
+    if (app.bars.empty() ||
         std::any_of(app.bars.begin(), app.bars.end(), [](auto& b) { return b->suppressed; }))
         return;
     osdGlyph = glyph ? glyph : L"\uE946";
@@ -96,11 +105,13 @@ LRESULT CALLBACK previewProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
                 int x=i*step;
                 hits.add(i,d.r(x,0,step,d.ht));
                 bool isActive = v.window == app.active;
+                bool isMin = IsIconic(v.window) != FALSE;
                 d.card(x+6,6,step-12,d.ht-12,hits.hover==i?d.fill:isActive?blend(d.tile,d.c.accent,10):d.tile,16);
                 if(isActive)d.rect(x+6,6,step-12,d.ht-12,d.c.accent,16,1,150);
                 if(icon)d.g.icon(d.r(x+16,16,20,20),icon.get());
                 d.label(x+43,10,step-90,31,v.caption,12,d.c.fg,true);
                 d.button(100+i,x+step-41,11,29,29,L"\uE711",false,true,11);
+                if(isMin)d.label(x+16,42,84,18,L"Minimized",10,d.c.accent,true);
                 if(!v.live)d.label(x+10,65,step-20,59,L"Switch to window",13,d.c.accent,true,true);
                 ++i;
             }
@@ -127,7 +138,9 @@ LRESULT CALLBACK previewProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     }
     case WM_DESTROY:
         for(auto& v:views) if(v.live) DwmUnregisterThumbnail(v.live);
-        views.clear();icon.reset();hits={};app.tip=nullptr;return 0;
+        views.clear();icon.reset();hits={};app.tip=nullptr;
+        glassReleaseTransient(h);
+        return 0;
     }
     return DefWindowProcW(h,msg,wp,lp);
 }
@@ -150,11 +163,17 @@ void thumbnail(Bar* b,int i){
             if(int(views.size())>=std::clamp((width(a)-12)/step,1,5))break;
         }
     }
-    int w=step*std::max(1,int(views.size())),ht=px(views.empty()?42:184);
-    if(views.empty()&&slot.type==Cell::Battery)w=std::max(w,px(320));
-    auto pt=cursor();
-    int x=b->vertical?(app.cfg.edge==2?r.right+6:r.left-w-6):pt.x-w/2;
-    int y=b->vertical?pt.y-ht/2:(app.cfg.edge==0?r.top-ht-6:r.bottom+6);
+    int w = views.empty() ? std::clamp(px(int(slot.title.size()) * 9 + 34), px(92), px(280))
+                          : step * std::max(1, int(views.size()));
+    int ht = px(views.empty() ? 36 : 184);
+    if (views.empty() && slot.type == Cell::Battery)
+        w = std::max(w, px(320));
+    auto pt = cursor();
+    int cx = b->hover >= 0 && b->hover < int(b->slots.size())
+                 ? r.left + (b->slots[b->hover].r.left + b->slots[b->hover].r.right) / 2
+                 : pt.x;
+    int x = b->vertical ? (app.cfg.edge == 2 ? r.right + 6 : r.left - w - 6) : cx - w / 2;
+    int y = b->vertical ? pt.y - ht / 2 : (app.cfg.edge == 0 ? r.top - ht - 8 : r.bottom + 8);
     auto h=app.tip=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"AuraTip",slot.title.c_str(),WS_POPUP,
         std::clamp<int>(x,a.left,std::max(a.left,a.right-w)),std::clamp<int>(y,a.top,std::max(a.top,a.bottom-ht)),w,ht,nullptr,nullptr,module(),nullptr);
     if(!h){views.clear();icon.reset();return;}

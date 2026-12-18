@@ -10,6 +10,28 @@ inline constexpr int nav=300;
 void showDetail(int);
 void saveChoice(int Settings::*,int);
 void pushEvent(int,wstring,wstring,int=Incoming,bool=false);
+struct ActivitySummary
+{
+    bool timerRunning = false, watchRunning = false, focusActive = false;
+    int timerSecondsLeft = 0;
+    ULONGLONG watchMs = 0;
+    int unreadNotes = 0;
+    wstring lastHeading, lastBody, lastStamp;
+};
+struct AlertBrief
+{
+    int id = 0;
+    wstring heading, body, stamp, app;
+    Icon icon;
+};
+ActivitySummary activitySummary();
+vector<AlertBrief> recentAlerts(size_t limit = 4);
+void dismissAlertById(int id);
+void setFocusTimerMinutes(int mins);
+void toggleTimerQuick();
+void toggleWatchQuick();
+void resetWatchQuick();
+void dismissLatestNote();
 void checkTimers();
 bool focused();
 int unread();

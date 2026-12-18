@@ -1,6 +1,7 @@
 #include "experience.h"
 #include "devices.h"
 #include "hub.h"
+#include "notch.h"
 #include <set>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -53,6 +54,8 @@ void repaint()
     redraw(app.fly);
     for (auto& b : app.bars)
         redraw(b->h);
+    redrawMenuBars();
+    redrawNotches();
 }
 wstring duration(Tick t)
 {
@@ -91,7 +94,10 @@ void moveBanners()
         if (app.cfg.edge == (left ? 2 : 3))
             x += left ? margin : -margin;
         y += i++ * (height + scale(9, dpi)) * (bottom ? -1 : 1);
-        SetWindowPos(b->h, HWND_TOPMOST, x, y, w, height, SWP_NOACTIVATE);
+        double intro = motionEnabled() ? std::min(1.0, double(GetTickCount64() - b->start) / 180.0) : 1.0;
+        double ease = 1.0 - pow(1.0 - intro, 3);
+        int slideOffset = int(std::lround((1.0 - ease) * scale(26, dpi))) * (bottom ? 1 : -1);
+        SetWindowPos(b->h, HWND_TOPMOST, x, y + slideOffset, w, height, SWP_NOACTIVATE);
     }
 }
 LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -112,9 +118,11 @@ LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         Tick t = std::min(now - b->start, b->end - now);
-        double f = motionEnabled() ? std::min(1., t / 165.) : 1.;
+        double f = motionEnabled() ? std::min(1., t / 180.) : 1.;
+        if (now - b->start < 200)
+            moveBanners();
         SetLayeredWindowAttributes(h, 0, BYTE(249 * (1. - pow(1 - f, 3))), LWA_ALPHA);
-        SetTimer(h, 1, f < 1 ? 16 : UINT(std::max(16ll, LONGLONG(b->end - now) - 164)), nullptr);
+        SetTimer(h, 1, f < 1 ? 16 : UINT(std::max(16ll, LONGLONG(b->end - now) - 180)), nullptr);
         return 0;
     }
     case WM_PAINT: {
@@ -146,6 +154,7 @@ LRESULT CALLBACK bannerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         std::erase_if(stack, [&](auto& v) { return v.get() == b; });
+        glassReleaseTransient(h);
         moveBanners();
         return 0;
     }
@@ -313,24 +322,47 @@ winrt::fire_and_forget syncWindowsToasts(unsigned gen, bool requestAccess)
 void paintInbox(Surface& d)
 {
     int w = d.w;
-    d.button(410, 20, 78, 117, 35, L"Windows  ↗");
-    d.button(nav + Rules, 144, 78, w - 285, 35, L"Preferences");
+    d.button(410, 20, 74, 108, 32, L"Windows  ↗", false, false, 12);
+    d.button(nav + Rules, 134, 74, w - 270, 32, L"Preferences", false, false, 12);
     if (!notes.empty())
-        d.button(411, w - 134, 78, 114, 35, L"Clear all");
+        d.button(411, w - 130, 74, 110, 32, L"Clear all", false, false, 12);
+    else if (notifAccess != 1)
+        d.button(415, w - 130, 74, 110, 32, L"Allow toasts", true, false, 11);
+
+    // Compact Interactive Widgets Strip
+    auto act = activitySummary();
+    d.card(20, 114, (w - 48) / 2, 54, d.tile, 14);
+    d.hit.add(nav + Calendar, d.r(20, 114, (w - 48) / 2, 54));
+    d.glyph(28, 123, 36, L"\uE787", 17, d.tone(1));
+    d.label(66, 120, (w - 48) / 2 - 74, 20, dateText(), 12, d.c.fg, true);
+    d.label(66, 141, (w - 48) / 2 - 74, 18, clockText(app.cfg.seconds) + L" · Calendar ↗", 10, d.muted);
+
+    int wx = (w + 8) / 2;
+    d.card(wx, 114, (w - 48) / 2, 54, act.focusActive ? d.fill : d.tile, 14);
+    d.hit.add(450, d.r(wx, 114, (w - 48) / 2, 54));
+    d.glyph(wx + 8, 123, 36, act.timerRunning ? L"\uE916" : L"\uE708", 17, d.tone(2));
+    d.label(wx + 46, 120, (w - 48) / 2 - 54, 20,
+            act.timerRunning ? L"Timer running" : (act.focusActive ? L"Focus Active" : L"Do Not Disturb"), 12,
+            d.c.fg, true);
+    d.label(wx + 46, 141, (w - 48) / 2 - 54, 18,
+            act.timerRunning ? duration(Tick(act.timerSecondsLeft) * 1000)
+                             : (act.focusActive ? L"Tap to end" : L"Tap to quiet alerts"),
+            10, act.focusActive ? d.c.accent : d.muted);
+
     for (auto& a : notes)
         a.seen = true;
     if (notes.empty())
     {
-        d.glyph(w / 2 - 32, 186, 64, L"\uEA8F", 32, d.c.accent);
-        d.label(24, 258, w - 48, 34, L"All caught up", 20, d.c.fg, true, true);
-        d.label(24, 296, w - 48, 30,
+        d.glyph(w / 2 - 32, 214, 64, L"\uEA8F", 32, d.c.accent);
+        d.label(24, 286, w - 48, 34, L"All caught up", 20, d.c.fg, true, true);
+        d.label(24, 322, w - 48, 30,
                 notifAccess == 1 ? L"Windows toasts and AuraBar alerts appear here."
-                                 : L"AuraBar activity appears here. Open Windows to allow toasts.",
+                                 : L"AuraBar alerts appear here. Grant access to mirror Windows toasts.",
                 12, d.muted, false, true);
-        if (notifAccess == 0)
-            d.button(414, w / 2 - 105, 336, 210, 34, L"Windows notifications  ↗");
+        if (notifAccess != 1)
+            d.button(415, w / 2 - 105, 364, 210, 34, L"Grant notification access", true, false, 12);
     }
-    int k = 0, y = 126;
+    int k = 0, y = 178;
     winGroups.clear();
     std::set<wstring> done;
     for (auto& a : notes)
@@ -435,6 +467,54 @@ void refreshNotifications(bool requestAccess)
         return;
     syncWindowsToasts(notifGen, requestAccess);
 }
+ActivitySummary activitySummary()
+{
+    ActivitySummary out;
+    Tick now = GetTickCount64();
+    out.timerRunning = alarm > now;
+    out.timerSecondsLeft = out.timerRunning ? int((alarm - now + 999) / 1000) : 0;
+    out.watchRunning = started != 0;
+    out.watchMs = accumulated + (started ? now - started : 0);
+    out.focusActive = focused();
+    out.unreadNotes = unread();
+    if (!notes.empty())
+    {
+        out.lastHeading = notes.front().heading;
+        out.lastBody = notes.front().body;
+        out.lastStamp = notes.front().stamp;
+    }
+    return out;
+}
+void toggleTimerQuick()
+{
+    Tick now = GetTickCount64();
+    alarm = alarm ? 0 : now + minutes * 60000;
+    checkTimers();
+}
+void toggleWatchQuick()
+{
+    Tick now = GetTickCount64();
+    if (started)
+    {
+        accumulated += now - started;
+        started = 0;
+    }
+    else
+        started = now;
+    repaint();
+}
+void resetWatchQuick()
+{
+    accumulated = started = 0;
+    repaint();
+}
+void dismissLatestNote()
+{
+    if (!notes.empty())
+        notes.front().seen = true;
+    repaint();
+    redrawMenuBars();
+}
 int unread()
 {
     return int(std::count_if(notes.begin(), notes.end(), [](auto& a) { return !a.seen; }));
@@ -487,7 +567,12 @@ void pushEvent(int source, wstring heading, wstring body, int cue, bool priority
     if (!quietNow(source))
     {
         if (!app.cfg.urgent || priority || source != Dock)
-            toast(notes.front());
+        {
+            if (app.cfg.notch && primaryNotchHandle())
+                notchNotifyEvent(heading, body, 0, priority);
+            else
+                toast(notes.front());
+        }
         playCue(cue);
     }
     repaint();
@@ -600,13 +685,13 @@ void activityPaint(Surface& d, int mode)
     }
     if (mode == Chimes)
     {
-        const wchar_t* themesList[] = {L"Silent", L"Prism", L"Felt", L"WAV…"};
-        for (int i = 0; i < 4; i++)
+        const wchar_t* themesList[] = {L"Silent", L"Prism", L"Felt", L"Glass", L"WAV…"};
+        for (int i = 0; i < 5; i++)
         {
-            int span = (w - 32) / 4;
-            d.button(800 + i, 20 + i * span, 78, span - 8, 36, themesList[i], c.sounds == i);
+            int span = (w - 32) / 5;
+            d.button(800 + i, 20 + i * span, 78, span - 6, 36, themesList[i], c.sounds == i, false, 12);
         }
-        step(d, 130, 804, L"Sound volume", to_wstring(c.volume) + L"%");
+        step(d, 130, 806, L"Sound volume", to_wstring(c.volume) + L"%");
         for (int i = 0; i < 12; i++)
         {
             int x = 20 + (i % 2) * (w - 32) / 2, y = 185 + (i / 2) * 52, len = (w - 48) / 2;
@@ -615,7 +700,7 @@ void activityPaint(Surface& d, int mode)
             d.button(830 + i, x + len - 37, y, 37, 44, L"\uE768", false, true);
         }
         d.label(20, 507, w - 40, 33,
-                c.sounds == 3 ? fs::path(c.wave).filename().wstring()
+                c.sounds == 4 ? fs::path(c.wave).filename().wstring()
                               : L"Select events to enable. Use ▷ to preview.",
                 12, d.muted, false, true);
     }
@@ -629,6 +714,14 @@ void activityAction(HWND h, int mode, int id)
     {
         DestroyWindow(h);
         keys(VK_LWIN, 'N');
+        return;
+    }
+    if (id == 415 && !app.testing)
+    {
+        refreshNotifications(true);
+        if (notifAccess == 0)
+            openItem(app.main, Item(L"Windows notifications", L"ms-settings:notifications", L"Settings", Kind::Setting));
+        redraw(h);
         return;
     }
     if (id == 414 && !app.testing)
@@ -769,20 +862,60 @@ void activityAction(HWND h, int mode, int id)
         saveChoice(&Settings::corner, (c.corner + 1) % 4);
     if (id == 483)
         toggle(&Settings::urgent);
-    if (id >= 800 && id <= 802)
+    if (id >= 800 && id <= 803)
     {
         saveChoice(&Settings::sounds, id - 800);
         stopCues();
     }
-    if (id == 803)
+    if (id == 804)
         chooseWave(h);
-    if (id == 804 || id == 805)
-        saveChoice(&Settings::volume, std::clamp(c.volume + (id == 804 ? -5 : 5), 0, 100));
+    if (id == 806 || id == 807)
+        saveChoice(&Settings::volume, std::clamp(c.volume + (id == 806 ? -5 : 5), 0, 100));
     if (id >= 810 && id < 822)
         saveChoice(&Settings::cues, c.cues ^ (1 << (id - 810)));
     if (id >= 830 && id < 842)
         playCue(id - 830, true);
     if (mode == Focus || mode == Clocks)
         checkTimers();
+    repaint();
+}
+vector<AlertBrief> recentAlerts(size_t limit)
+{
+    vector<AlertBrief> out;
+    out.reserve(std::min(limit, notes.size()));
+    for (const auto& n : notes)
+    {
+        if (out.size() >= limit)
+            break;
+        out.push_back({n.id, n.heading, n.body, n.stamp, n.appName, n.icon});
+    }
+    return out;
+}
+void dismissAlertById(int id)
+{
+    auto it = std::find_if(notes.begin(), notes.end(), [&](const Note& n) { return n.id == id; });
+    if (it == notes.end())
+        return;
+    if (it->winId && listener && notifAccess == 1 && !app.testing)
+    {
+        try
+        {
+            listener.RemoveNotification(it->winId);
+        }
+        catch (...)
+        {
+        }
+    }
+    notes.erase(it);
+    activityScroll(0);
+    repaint();
+}
+void setFocusTimerMinutes(int mins)
+{
+    int clamped = std::clamp(mins, 1, 180);
+    app.cfg.focusLength = clamped;
+    saveSettings(config(), app.cfg);
+    focusEnd = GetTickCount64() + ULONGLONG(clamped) * 60000ULL;
+    checkTimers();
     repaint();
 }

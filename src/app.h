@@ -44,7 +44,10 @@ enum class Cell
     Media,
     Status,
     Peek,
-    Island
+    Island,
+    Folder,
+    Recent,
+    Recycle
 };
 struct Slot
 {
@@ -55,7 +58,7 @@ struct Slot
 };
 struct Bar
 {
-    HWND h = nullptr;
+    HWND h = nullptr, pillLeft = nullptr, pillRight = nullptr;
     HMONITOR monitor = nullptr;
     vector<Slot> slots;
     int hover = -1, down = -1, dpi = 96;
@@ -64,6 +67,7 @@ struct Bar
     ULONGLONG since = 0;
     struct Spring { double lift=0,speed=0; };
     vector<Spring> springs;
+    vector<RECT> animSlots;
     ULONGLONG frame=0, travel=0;
     RECT origin{},goal{};
     void advance();
@@ -80,8 +84,9 @@ struct State
 {
     Settings cfg;
     HWND fly = nullptr, popup = nullptr;
-    HWND main = nullptr, panel = nullptr, studio = nullptr, tip = nullptr;
+    HWND main = nullptr, panel = nullptr, studio = nullptr, tip = nullptr, activeExternal = nullptr;
     vector<std::unique_ptr<Bar>> bars;
+    vector<HWND> menuBars;
     vector<Item> apps, history;
     vector<wstring> recentQueries;
     std::map<wstring, int> launches;
@@ -96,6 +101,12 @@ void updateEdge(Bar&);
 void releaseEdge(HWND);
 RECT available(const Bar&);
 void syncTheme();
+void syncMenuBars();
+void clearMenuBars();
+void redrawMenuBars();
+void suppressMenuBars(HWND fg, bool locked);
+int menuBarHeightPx(HMONITOR mon);
+bool anyBarSuppressed();
 constexpr UINT refreshMsg = WM_APP + 1, readyMsg = WM_APP + 2, shellMsg = WM_APP + 3, notifyMsg = WM_APP + 4,
                monitorMsg = WM_APP + 5;
 constexpr UINT timerRefresh = 11, timerMonitor = 12, timerStats = 13, timerClock = 14;
@@ -106,7 +117,7 @@ inline void redraw(HWND h)
 }
 inline bool lite()
 {
-    return app.cfg.profile == 0;
+    return app.cfg.profile == 0 || app.cfg.highContrast != 0;
 }
 void registerClass(const wchar_t*, WNDPROC, HBRUSH = nullptr);
 void refresh();
@@ -118,6 +129,7 @@ void switchTo(HWND, bool);
 LRESULT CALLBACK previewProc(HWND,UINT,WPARAM,LPARAM);
 void thumbnail(Bar*, int);
 Icon itemIcon(const Item&);
+Icon itemThumbnail(const Item&);
 void pin(const Item&);
 void movePin(int, int);
 void appMenu(HWND, const Item&, const Group* group = nullptr);

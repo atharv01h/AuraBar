@@ -1,5 +1,7 @@
 #include "search.h"
 #include "devices.h"
+#include "glass.h"
+#include "motion.h"
 #include <roapi.h>
 #include <iostream>
 #include <fstream>
@@ -260,6 +262,104 @@ int main(int argc, char** argv)
         CHECK(crit.critical && !crit.charging && crit.saver && crit.remainingSeconds == 900);
         auto desk = classifyBattery(false, -1, true, false, false, false, false, false, -1, -1, 0, 0, 0);
         CHECK(!desk.present && desk.percent == -1 && desk.statusLabel == L"AC power · No battery");
+    }
+    else if (test == "glass_engine")
+    {
+        Settings s;
+        for (int gm = 0; gm <= 7; ++gm)
+        {
+            s.glassMode = gm;
+            for (int th : {0, 3})
+            {
+                s.theme = th;
+                auto m = resolveGlass(s);
+                CHECK(int(m.mode) == gm);
+                CHECK(contrastRatio(m.bg, m.fg) >= 4.5);
+            }
+        }
+        s.reducedTransparency = 1;
+        auto rt = resolveGlass(s);
+        CHECK(!rt.liveHostBackdrop && rt.refraction == 0.0f && rt.blurStdDev == 0.0f);
+        s.reducedTransparency = 0;
+        s.highContrast = 1;
+        auto hc = resolveGlass(s);
+        CHECK(!hc.liveHostBackdrop && hc.refraction == 0.0f && contrastRatio(hc.bg, hc.fg) >= 4.5);
+        int rec = recommendProfile();
+        CHECK(rec >= 0 && rec <= 3);
+        s.highContrast = 0;
+        s.reducedTransparency = 0;
+        s.glow = 90;
+        auto sg = resolveGlass(s);
+        CHECK(sg.glowStrength > 0.8f && sg.cyanGlow != 0 && sg.violetGlow != 0);
+    }
+    else if (test == "motion_engine")
+    {
+        motion::Spring sp;
+        sp.snap(100.0);
+        sp.setTarget(240.0);
+        CHECK(!sp.settled());
+        for (int step = 0; step < 180 && sp.step(1.0 / 120.0); ++step)
+            ;
+        CHECK(sp.settled() && std::abs(sp.value - 240.0) < 0.01);
+
+        motion::SpringRect sr;
+        sr.snap(0, 0, 200, 30, 15);
+        sr.setTarget(0, 0, 420, 180, 22);
+        for (int step = 0; step < 200 && sr.step(1.0 / 60.0); ++step)
+            ;
+        CHECK(sr.settled() && std::abs(sr.w.value - 420.0) < 0.05 && std::abs(sr.h.value - 180.0) < 0.05);
+
+        double stiff = 0.0, damp = 0.0;
+        motion::springParams(60, 150, 1, stiff, damp);
+        CHECK(stiff > 50.0 && damp > 5.0);
+        CHECK(motion::stagger(0, 0.5) == 1.0 && motion::easeOutCubic(-1.0) == 0.0);
+    }
+    else if (test == "search_clip")
+    {
+        auto pq = parseQuery(L"clip:hello", Scope::All);
+        CHECK(pq.clipOnly && pq.explicitFilter && pq.text == L"hello");
+        State st;
+        st.cfg.clipHistory = 0;
+        auto hitsOff = rankResults(pq, st, {}, {});
+        CHECK(hitsOff.size() == 1 && hitsOff[0].id == L"clip_enable");
+    }
+    else if (test == "modules_v4")
+    {
+        auto dir = fs::temp_directory_path() / (L"AuraBar-v4-" + to_wstring(GetCurrentProcessId()) + L"-" +
+                                                to_wstring(GetTickCount64()));
+        CHECK(fs::create_directory(dir));
+        auto p = dir / L"v4.json";
+        Settings s, t;
+        s.glassMode = 2;
+        s.blurAmount = 80;
+        s.refraction = 70;
+        s.menuBar = 1;
+        s.notch = 1;
+        s.notchStyle = 2;
+        s.clipHistory = 1;
+        s.glow = 91;
+        s.signatureCurve = 1;
+        s.notchSize = 2;
+        s.splitDesktop = 1;
+        s.dockRecycle = 1;
+        s.gamingAutoPause = 1;
+        s.modules = {{0, 4}, {1, 2}, {35, 1}, {36, 1}};
+        CHECK(saveSettings(p, s));
+        CHECK(loadSettings(p, t));
+        CHECK(t.glassMode == 2 && t.blurAmount == 80 && t.notchStyle == 2 && t.clipHistory == 1);
+        CHECK(t.glow == 91 && t.signatureCurve == 1 && t.notchSize == 2 && t.splitDesktop == 1 &&
+              t.dockRecycle == 1 && t.gamingAutoPause == 1);
+        CHECK(t.modules == s.modules);
+
+        std::ofstream(p) << R"({"version":4,"modules":[{"id":0,"span":3}]})";
+        CHECK(!loadSettings(p, t));
+        std::ofstream(p) << R"({"version":4,"modules":[{"id":0,"span":1},{"id":0,"span":2}]})";
+        CHECK(!loadSettings(p, t));
+        std::ofstream(p) << R"({"version":4,"modules":[{"id":99,"span":1}]})";
+        CHECK(!loadSettings(p, t));
+        fs::remove(p);
+        fs::remove(p.wstring() + L".bak");
+        fs::remove(dir);
     }
     else if (test == "configuration" || test == "malformed")
     {

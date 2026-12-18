@@ -2,25 +2,29 @@
 
 <img src="docs/images/logo.png" alt="AuraBar Logo" width="92"/>
 
-# AuraBar
+# AuraBar — Signature Glass Edition
 
-**A native, ultra-lightweight macOS-inspired desktop companion, Spotlight launcher, Control Center, and productivity dock for Windows 11.**
+**A native, lightweight macOS-inspired desktop companion, AuraNotch productivity hub, Control Center, and Spotlight launcher for Windows 11.**
 
 *Created and developed by Atharv Hatwar*
 
 [![Platform](https://img.shields.io/badge/Windows-11%20x64%20(22000%2B)-0078D4?style=flat-square&logo=windows)](KNOWN_LIMITATIONS.md)
-[![Language](https://img.shields.io/badge/C%2B%2B20-Win32%20%C2%B7%20Direct2D%20%C2%B7%20WinRT-00599C?style=flat-square&logo=cplusplus)](ARCHITECTURE.md)
-[![Version](https://img.shields.io/badge/Release-2.2.0-7C3AED?style=flat-square)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/CTest-20%2F20%20Passing-16A34A?style=flat-square)](docs/ctest.txt)
+[![Language](https://img.shields.io/badge/C%2B%2B20-Win32%20%C2%B7%20D2D%20%C2%B7%20DComp%20%C2%B7%20WinRT-00599C?style=flat-square&logo=cplusplus)](ARCHITECTURE.md)
+[![Version](https://img.shields.io/badge/Release-3.0.0-7C3AED?style=flat-square)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/CTest-24%2F24%20Passing-16A34A?style=flat-square)](docs/ctest.txt)
 [![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-52525B?style=flat-square)](LICENSE)
 
 <br/>
 
-<img src="docs/images/dock-dark.png" alt="AuraBar floating dock in Moonstone Dark theme" width="88%"/>
+<img src="docs/images/menubar.png" alt="AuraBar adaptive translucent top Menu Bar" width="88%"/>
 
 <br/><br/>
 
-<img src="docs/images/dock-light.png" alt="AuraBar floating dock in Frosted Light theme" width="88%"/>
+<img src="docs/images/dock-dark.png" alt="AuraBar Signature floating dock in Moonstone Dark theme" width="88%"/>
+
+<br/><br/>
+
+<img src="docs/images/dock-light.png" alt="AuraBar Signature floating dock in Frosted Light theme" width="88%"/>
 
 </div>
 
@@ -28,39 +32,49 @@
 
 ## Overview
 
-**AuraBar** brings macOS-inspired visual polish, responsive spring physics, event-driven system controls, and instant local Spotlight search to **Windows 11 x64**—written entirely in pure **C++20 / Win32 / Direct2D / DirectWrite / WIC / C++/WinRT** with zero Electron, Chromium, or WebView2 runtime overhead.
+**AuraBar** brings macOS-inspired Signature Glass aesthetics, critically-damped **AuraMotion** physics, the interactive **AuraNotch** productivity hub, real-time system controls, and instant local Spotlight search to **Windows 11 x64**—written entirely in pure **C++20 / Win32 / Direct2D / DirectComposition / DirectWrite / WIC / C++/WinRT** with zero Electron, Chromium, or WebView2 runtime overhead.
 
 By default, AuraBar runs safely in **Companion mode** alongside the native Windows taskbar (`Explorer` stays intact and reachable). An opt-in, session-only taskbar auto-hide replacement mode includes an isolated background recovery watchdog and an emergency restore hotkey (`Ctrl+Alt+Shift+R`).
 
 ### Highlights
 
-- **Single Native Binary (`1.79 MiB`)**: No external frameworks, runtimes, or background telemetry. Static CRT linkage with per-user Setup (`Inno Setup`) and `portable.flag` portable ZIP support.
-- **Extreme Efficiency**: **0.000% idle CPU** across `Ultra Lightweight` (`27.1 MiB` working set), `Balanced` (`37.6 MiB`), and `Ultra Premium` (`50.4 MiB`), lazy panel initialization, and automatic visual throttling when Battery Saver turns on.
-- **Event-Driven Windows Integration**: Subscribes cleanly to `RegisterPowerSettingNotification`, Windows WLAN, `DeviceWatcher` Bluetooth discovery, `IMMDeviceEnumerator` audio endpoints, `UserNotificationListener` toasts, SMTC playback, and WMI/DDC/CI brightness.
-- **App-First Spotlight Search**: Strict ranking prioritizes exact & relevant installed applications ahead of Windows settings, commands, and local indexed files—completely offline.
-- **Built-In Command Center**: Seven fast local utilities (`AuraDrop`, `AuraUndo`, `AuraResume`, DPAPI-encrypted `AuraPocket`, `AuraShield`, `AuraHealth`, `AuraActions`) built right into the bar.
+- **Single Native Binary (`2.12 MiB`)**: Zero external runtimes or cloud telemetry. Static CRT linkage with per-user Setup (`Inno Setup`) and `portable.flag` portable ZIP support.
+- **AuraGlass & AuraMotion**: Hardware `Windows.UI.Composition` `HostBackdropBrush` + Direct2D `IGeometrySource2DInterop` sculpted Bezier masks (`SculptedNotch`, `SculptedCrown`, `SculptedDock`), 8 glass appearance modes, Aura Diamond emblem, and **0.000% idle CPU** across `Balanced`, `Performance`, and `Premium` glass presets.
+- **AuraNotch Hub**: Top-edge interactive notch (`Compact`, `Peek`, 6-tab `Expanded`: SMTC album art & seekable waveform, Focus Pomodoro & Stopwatch, `AuraVault` drag-in/out file shelf, opt-in RAM Clipboard history, live CPU/RAM/Net/GPU telemetry, Alerts & Quick Actions) with fullscreen Gaming Mode pause.
+- **Event-Driven Windows Integration**: `RegisterPowerSettingNotification`, Windows WLAN + `Hotspot`/`rasapi32` VPN trigger, `DeviceWatcher` Bluetooth discovery, `IMMDeviceEnumerator` + live mic peak meter, Display HDR/refresh/DDC/CI controls, and `UserNotificationListener` toast capture.
+- **App-First Spotlight Search & Command Center**: Offline ranking prioritizing apps ahead of settings/files + seven built-in utilities (`AuraDrop`, `AuraUndo`, `AuraResume`, DPAPI `AuraPocket`, `AuraShield`, `AuraHealth`, `AuraActions`).
 
 ---
 
 ## Visual Showcase
 
-### Dock, Magnetic Magnification & Themes
+### AuraNotch, Dock Magnification & Studio
 
 <div align="center">
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/dock-hover.png" alt="Magnetic dock icon magnification" width="100%"/>
-      <br/><sub><b>Magnetic Gaussian Hover Zoom &amp; Launch Bounce</b></sub>
+      <img src="docs/images/notch-expanded.png" alt="AuraNotch expanded Media hub" width="100%"/>
+      <br/><sub><b>AuraNotch Expanded Hub (Media, Focus, Vault, Clips, System, Alerts)</b></sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/media-island.png" alt="Status and Media Island" width="60%"/>
-      <br/><sub><b>Compact Status &amp; Media Island</b></sub>
+      <img src="docs/images/notch-system.png" alt="AuraNotch live System telemetry tab" width="100%"/>
+      <br/><sub><b>AuraNotch Live CPU / GPU / RAM / Network Telemetry</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/notch-vault.png" alt="AuraNotch AuraVault drag-in file shelf" width="100%"/>
+      <br/><sub><b>AuraVault File Shelf (Non-Destructive Drag &amp; Drop)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/dock-hover.png" alt="Magnetic dock icon magnification" width="100%"/>
+      <br/><sub><b>Magnetic Gaussian Zoom &amp; Recycle Bin Dock Cell</b></sub>
     </td>
   </tr>
 </table>
 <img src="docs/images/studio-themes.png" alt="Aura Studio with 15 curated themes" width="78%"/>
-<br/><sub><b>Aura Studio</b> — Live preview across 15 curated light, dark, and wallpaper-adaptive themes</sub>
+<br/><sub><b>Aura Studio</b> — Live preview across 15 themes, 8 AuraGlass modes, Menu Bar, and AuraNotch controls</sub>
 </div>
 
 ---
@@ -129,10 +143,11 @@ By default, AuraBar runs safely in **Companion mode** alongside the native Windo
 
 | Area | Details |
 |---|---|
-| **Floating Dock & Glass** | Smooth `DWMWA_WINDOW_CORNER_PREFERENCE` / region-clipped pill edges (zero backdrop corner bleed), deferred `24×24` adaptive wallpaper blur, subtle specular glass sheen, `64×64` shell icons cached in WIC→Direct2D, active DWM window preview thumbnails, and seamless Light/Dark mode transitions. |
-| **Dock Physics** | Continuous pointer-tracking Gaussian magnification (`exp(-d²/1.45)`), clamped to prevent icon clipping, damped 2-bounce launch animation, display-refresh-aware pacing, automatic hide/reveal, and auto-reduced effects on Battery Saver. |
+| **AuraGlass & Dock** | Hybrid `Windows.UI.Composition` `HostBackdropBrush` + Direct2D `IGeometrySource2DInterop` Bezier contours (`SculptedDock`, `SculptedCrown`, `SculptedNotch`), 8 glass appearance modes, purple-cyan Fresnel highlights, Aura Diamond emblem, `Cell::Recycle` (`SHQueryRecycleBinW`), `64×64` shell icons, and seamless Light/Dark polarity lock on dark wallpapers. |
+| **AuraMotion Physics** | Critically-damped springs (`src/motion.cpp`), pointer-tracking Gaussian magnification (`exp(-d²/1.45)`), clamped hover zoom, damped launch bounce, display-refresh-aware pacing, automatic hide/reveal, and fullscreen Gaming Mode suspension. |
+| **AuraNotch & MenuBar** | Top adaptive Menu Bar (Aura Diamond mark, foreground app shortcuts, charger symbol, quick indicators) integrated with `AuraNotch` (`Compact`, `Peek`, and 6-tab `Expanded`: SMTC artwork accent/waveform/seek, Focus Pomodoro & Stopwatch, `AuraVault` file shelf, opt-in RAM Clipboard history, `System` CPU/GPU/NVML/RAM/Net/Disk telemetry, and `Alerts` + Quick Actions). |
 | **Battery Monitor** | Event-driven via `RegisterPowerSettingNotification`, `CallNtPowerInformation(SystemBatteryState)`, and battery IOCTLs: charging lightning-bolt gauge + pulse, distinct AC-idle badge, critical red / low+saver amber indicators, desktop no-battery fallback, wattage, Wh capacity & cycle health, Windows power modes, and Energy Saver control. |
-| **Control Center** | Editable 1–9 tile grid. In-panel **Wi-Fi** (WPA2/WPA3 XML join, saved profiles, signal/forget), **Bluetooth** (paired Classic+BLE resolution + non-blocking live `DeviceWatcher` nearby discovery, unpair, battery %, radio toggle, `Win+K` Audio/Cast link), **Display** (WMI + DDC/CI brightness, live Windows/AuraBar theme sync, Night Light status), **Audio** (`Apps`/`Outputs`/`Inputs` enumeration + `Win+Ctrl+V` routing handoff), **Focus** modes, **Airplane**, and **SMTC Media** controls. |
+| **Control Center** | `SculptedCrown` glass layout with green `Connected` badges, gradient sliders, live throughput footer, **Wi-Fi** (`Hotspot`, `rasapi32` VPN trigger, WPA2/WPA3 join), **Bluetooth** (`DeviceWatcher` discovery + battery %), **Display** (WMI + DDC/CI brightness, DisplayConfig **HDR**, **Refresh Rate**, High Contrast, warm gamma filter), **Audio** (`Apps`/`Outputs`/`Inputs`, live 16-segment Mic peak meter, `Win+Ctrl+V` handoff), **Focus**, **Airplane**, and **SMTC Media**. |
 | **Notification Center** | Real Windows toast capture via `UserNotificationListener` grouped by application with app icons, timestamps, individual/group/clear-all dismissal, DND filtering, Calendar focus summary strip, stopwatch/timer, and preserved `Win+N` fallback. |
 | **Spotlight Search** | Strict tiering: **1. Exact app matches → 2. Relevant apps → 3. Frequent apps → 4. Settings & commands → 5. Indexed files & folders → 6. Local HTML/URL shortcuts**. Includes recent query chips, `Tab`/`Shift+Tab` category cycling, instant math (`=(18+7)*4`), unit conversions (`5 km to mi`), `%ENV%` expansion, and explicitly confirmed `cmd` / `ps` triggers. |
 | **Command Center** | **AuraDrop** (checksums, bounded ZIP archive/extract, WIC image conversion, WARP image-only PDF merge/split/extract, offline QR export), **AuraUndo** (session rollback), **AuraResume** (window workspace snapshots), **AuraPocket** (Windows DPAPI account-encrypted shelf), **AuraShield** (mic/IPv4/Windows Security snapshot), **AuraHealth**, and **AuraActions**. |
@@ -141,15 +156,16 @@ By default, AuraBar runs safely in **Companion mode** alongside the native Windo
 
 ## Performance Benchmarks
 
-Measured on **Windows 11 Home x64 (Build 26300), Ryzen 5 4600H, 8 GB RAM, 177 catalog apps** ([PERFORMANCE.md](PERFORMANCE.md)):
+Measured on **Windows 11 Home x64 (Build 26300), Ryzen 5 4600H, GTX 1650, 8 GB RAM, 177 catalog apps** ([PERFORMANCE.md](PERFORMANCE.md)):
 
-| Profile | Normal Tree Working Set (`scripts/normal.ps1`) | Private Commit | 5s Idle CPU (1 Core) | Warm Search Median (`scripts/measure.ps1`) | Idle GPU Memory |
+| Profile | Normal Tree Working Set (`scripts/normal.ps1`) | Isolated Private WS (`scripts/measure.ps1`) | 5s Idle CPU (Isolated / Normal) | Warm Search Median | Idle GPU Memory |
 |---|---:|---:|---:|---:|---:|
-| **Ultra Lightweight** | `27,744 KiB` (`27.1 MiB`) | `6,772 KiB` | `0.000%` | `21.244 ms` | `0 B` (software GDI) |
-| **Balanced** *(Default)* | `38,496 KiB` (`37.6 MiB`) | `10,696 KiB` | `0.000%` | `22.771 ms` | `0 B` dedicated / shared |
-| **Ultra Premium** | `51,648 KiB` (`50.4 MiB`) | `17,776 KiB` | `0.000%` | `23.960 ms` | `1.57 MiB` ded. / `2.71 MiB` shr. |
+| **Efficiency (`lite`)** | `58,504 KiB` (`57.1 MiB`) | `6,628 KiB` (`6.5 MiB`) | `0.312%` / `0.313%` | `17.319 ms` | `225 KB` ded. / `20 KB` shr. |
+| **Performance** | `—` | `13,740 KiB` (`13.4 MiB`) | `0.000%` | `19.274 ms` | `—` (`--benchmark-perf`) |
+| **Balanced** *(Default)* | `95,652 KiB` (`93.4 MiB`) | `13,776 KiB` (`13.5 MiB`) | `0.000%` / `0.000%` | `17.345 ms` | `8.69 MiB` ded. / `5.00 MiB` shr. |
+| **Premium** | `77,968 KiB` (`76.1 MiB`) | `13,596 KiB` (`13.3 MiB`) | `0.000%` / `0.000%` | `19.608 ms` | `13.20 MiB` ded. / `5.01 MiB` shr. |
 
-*See [PERFORMANCE.md](PERFORMANCE.md) for complete BEFORE vs AFTER metrics across startup latency, hover lift telemetry, handle counts, and widget sampling (`0.312%` single-core CPU with all live status widgets active).*
+*Note: Isolated private WS (`6.5–13.5 MiB`), startup latency (`213–247 ms`), warm search (`17.3–19.6 ms`), and idle glass CPU (`0.000%`) meet target budgets, while live desktop total WS (`57.1–93.4 MiB` across Dock + Notch + MenuBar + shell caches) exceeds the aspirational `30 MiB` combined target. See [PERFORMANCE.md](PERFORMANCE.md) for all raw numbers including active widget telemetry (`1.558%`).*
 
 ---
 
@@ -196,8 +212,8 @@ If you opt into **Enable replacement for this session** from the tray menu and A
 ### Build, Test & Package
 
 ```powershell
-# Clean x64 Release build (51–62 Ninja steps, 0 warnings) + 20 CTest regression tests
-.\scripts\clean-release.cmd
+# Clean x64 Release build + 24 CTest regression tests
+.\scripts\build.cmd
 
 # Measure live desktop resource usage across all 5 presets
 .\scripts\normal.ps1
@@ -226,6 +242,6 @@ If you opt into **Enable replacement for this session** from the tray menu and A
 | [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) | Documented Windows API restrictions (e.g., `IPolicyConfig` audio routing handoff, custom power plans, hardware/VM gates) |
 | [SECURITY.md](SECURITY.md) | Threat model, local-only search guarantees, DPAPI shelf protection, and command confirmation gates |
 | [docs/TESTING.md](docs/TESTING.md) | CTest suite (`docs/ctest.txt`), UI screenshot checks, and pending physical lab test matrix |
-| [CHANGELOG.md](CHANGELOG.md) | Version history (`0.1.0` → `2.0.0` → `2.1.0` → `2.2.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Version history (`0.1.0` → `2.0.0` → `2.1.0` → `2.2.0` → `3.0.0`) |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Third-party attributions & licenses (`zlib`, `QR-Code-generator`, `Inno Setup`, Windows SDK) |
 | [LICENSE](LICENSE) | Copyright & preview licensing terms (`Created by Atharv Hatwar`) |

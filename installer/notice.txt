@@ -1,4 +1,4 @@
-AuraBar 2.2.0 preview
+AuraBar 3.0.0 — Signature Glass Edition
 Created by Atharv Hatwar
 
 Less Memory. More Elegance.

@@ -7,19 +7,35 @@ using namespace winrt::Windows::Data::Json;
 #define OPT(k, l, h, p, n, c) {WIDEN(#k), &Settings::k, l, h, p, L##n, L##c}
 #define FLAG(k, p, n) OPT(k, 0, 1, p, n, "Off|On")
 const vector<Option> settingsSchema = {
-    OPT(blur,0,3,9,"Wallpaper blur","Off|Soft|Medium|Strong"),
-    OPT(lift,0,60,11,"Magnification (%)",""),
-    OPT(stiffness,10,100,11,"Spring stiffness",""),
-    OPT(easing,0,1,11,"Animation","Glide|Spring"),
-    OPT(shade,0,3,11,"Tile shadow","None|Low|Medium|High"),
-    OPT(centerWidth,420,540,12,"Control Center width",""),
-    FLAG(dense,-1,"Compact tiles"),
-    OPT(sounds,0,3,-1,"Sound theme",""),OPT(volume,0,100,-1,"Cue volume",""),OPT(cues,0,4095,-1,"Events",""),
-    OPT(popupTime,0,15,-1,"Popup duration",""),OPT(corner,0,3,-1,"Corner",""),
-    OPT(sources,0,31,-1,"Sources",""),FLAG(urgent,-1,"Priority"),
-    FLAG(quiet,-1,"Quiet"),OPT(focusLength,1,180,-1,"Focus minutes",""),
-    FLAG(schedule,-1,"Schedule"),OPT(beginHour,0,23,-1,"Start",""),OPT(endHour,0,23,-1,"End",""),
-    OPT(exceptions,0,31,-1,"Exceptions",""),OPT(activity,0,2,-1,"Activity",""),
+    OPT(glassMode, 0, 7, 0, "Glass mode",
+        "Clear Glass|Frosted Glass|Dark Glass|Light Glass|Adaptive Glass|Tinted Glass|Performance Glass|Transparent"),
+    OPT(blurAmount, 0, 100, 0, "Blur intensity", ""),
+    OPT(refraction, 0, 100, 0, "Optical refraction", ""),
+    OPT(tintStrength, 0, 100, 0, "Tint strength", ""),
+    OPT(specular, 0, 100, 0, "Specular highlights", ""),
+    OPT(glow, 0, 100, 0, "Signature glow", ""),
+    FLAG(signatureCurve, 0, "Sculpted glass contour"),
+    OPT(blur, 0, 3, 9, "Wallpaper sampling", "Off|Soft|Medium|Strong"),
+    OPT(lift, 0, 60, 11, "Magnification (%)", ""),
+    OPT(stiffness, 10, 100, 11, "Spring stiffness", ""),
+    OPT(easing, 0, 1, 11, "Animation", "Glide|Spring"),
+    OPT(shade, 0, 3, 11, "Glass shadow", "None|Low|Medium|High"),
+    OPT(centerWidth, 420, 560, 12, "Control Center width", ""),
+    FLAG(dense, -1, "Compact tiles"),
+    OPT(sounds, 0, 4, -1, "Sound theme", ""),
+    OPT(volume, 0, 100, -1, "Cue volume", ""),
+    OPT(cues, 0, 4095, -1, "Events", ""),
+    OPT(popupTime, 0, 15, -1, "Popup duration", ""),
+    OPT(corner, 0, 3, -1, "Corner", ""),
+    OPT(sources, 0, 31, -1, "Sources", ""),
+    FLAG(urgent, -1, "Priority"),
+    FLAG(quiet, -1, "Quiet"),
+    OPT(focusLength, 1, 180, -1, "Focus minutes", ""),
+    FLAG(schedule, -1, "Schedule"),
+    OPT(beginHour, 0, 23, -1, "Start", ""),
+    OPT(endHour, 0, 23, -1, "End", ""),
+    OPT(exceptions, 0, 31, -1, "Exceptions", ""),
+    OPT(activity, 0, 2, -1, "Activity", ""),
     OPT(tools, 0, 127, -1, "Tools", ""),
     FLAG(privacy, -1, "Private mode"),
     OPT(capacity, 8, 64, -1, "History limit", ""),
@@ -31,8 +47,8 @@ const vector<Option> settingsSchema = {
     OPT(theme, 0, 14, 0, "Palette", ""),
     OPT(accent, 0, 1, 0, "Accent", "Theme|Windows"),
     OPT(radius, 0, 36, 0, "Corner radius", ""),
-    OPT(opacity, 75, 100, 0, "Opacity (%)", ""),
-    FLAG(border, 0, "Hairline border"),
+    OPT(opacity, 45, 100, 0, "Opacity (%)", ""),
+    FLAG(border, 0, "Glass rim border"),
     OPT(font, 11, 19, 0, "Text size", ""),
     OPT(indicator, 0, 2, 0, "Running mark", "Line|Dot|Underline"),
     OPT(layout, 0, 7, 1, "Style", "Full width|Floating|Dock|Compact|Island|Segmented|Icon only|Transparent"),
@@ -42,6 +58,10 @@ const vector<Option> settingsSchema = {
     OPT(icon, 16, 56, 1, "Icon size", ""),
     OPT(gap, 4, 36, 1, "Spacing", ""),
     OPT(margin, 0, 48, 1, "Outer margin", ""),
+    FLAG(dockRecents, 1, "Recent apps in dock"),
+    FLAG(dockFolders, 1, "Folder shortcuts in dock"),
+    FLAG(dockRecycle, 1, "Recycle Bin in dock"),
+    OPT(splitDesktop, 0, 1, 1, "Desktop layout", "Unified Dock|Split Signature"),
     OPT(start, 0, 2, 2, "Start", "Off|Aura Start|Windows Start"),
     FLAG(search, 2, "Search"),
     FLAG(pinned, 2, "Pins"),
@@ -49,6 +69,13 @@ const vector<Option> settingsSchema = {
     FLAG(tray, 2, "Quick settings"),
     FLAG(clock, 2, "Clock"),
     OPT(format, 0, 1, 2, "Time", "24 hour|12 hour"),
+    FLAG(menuBar, 15, "Top menu bar"),
+    FLAG(menuAppActions, 15, "Active app menus"),
+    FLAG(notch, 16, "Enable AuraNotch"),
+    OPT(notchStyle, 0, 2, 16, "Notch style", "Adaptive|Floating Pill|Camera Bezel"),
+    OPT(notchSize, 0, 2, 16, "Notch size", "Compact|Standard|Wide"),
+    OPT(notchMonitors, 0, 1, 16, "Notch displays", "Primary|All monitors"),
+    OPT(notchFeatures, 0, 1023, -1, "Notch modules", ""),
     FLAG(syncTheme, 3, "Follow Windows light / dark"),
     FLAG(reserveSpace, 3, "Reserve space when visible"),
     FLAG(hide, 3, "Auto-hide"),
@@ -61,17 +88,23 @@ const vector<Option> settingsSchema = {
         "Ctrl + Alt + Space|Ctrl + Shift + Space|Ctrl + Shift + Alt + Space|Disabled"),
     OPT(searchWidth, 440, 1000, 4, "Width", ""),
     OPT(rows, 4, 12, 4, "Visible results", ""),
-    OPT(searchOpacity, 80, 100, 4, "Opacity (%)", ""),
+    OPT(searchOpacity, 60, 100, 4, "Opacity (%)", ""),
     FLAG(files, 4, "File results"),
     FLAG(recent, 4, "Recent items"),
     FLAG(commands, 4, "Enable CMD / PowerShell"),
+    FLAG(clipHistory, 4, "Local clipboard history"),
     FLAG(battery, 5, "Battery"),
     FLAG(ram, 5, "Memory"),
     FLAG(cpu, 5, "Processor"),
     FLAG(network, 5, "Download rate"),
     FLAG(media, 5, "Media controls"),
     FLAG(desktop, 5, "Task View"),
-    OPT(profile, 0, 2, 6, "Performance", "Ultra Lightweight|Balanced|Ultra Premium"),
+    OPT(profile, 0, 3, 6, "Graphics profile", "Battery Saver|Performance|Balanced|Ultra"),
+    FLAG(gamingAutoPause, 6, "Gaming Mode auto-pause"),
+    FLAG(reducedMotion, 6, "Reduced motion"),
+    FLAG(reducedTransparency, 6, "Reduced transparency"),
+    FLAG(highContrast, 6, "High contrast mode"),
+    OPT(nightWarmth, 0, 100, -1, "Night warmth", ""),
     OPT(tint, -1, 16777215, -1, "Background", ""),
     OPT(tintEnd, -1, 16777215, -1, "Gradient", ""),
     OPT(highlight, -1, 16777215, -1, "Accent", ""),
@@ -94,6 +127,7 @@ const vector<Option> settingsSchema = {
     FLAG(showDate, 12, "Show date"),
     OPT(zone, 0, 3, 12, "Second clock", "Off|UTC|India|Japan"),
     FLAG(skin, 12, "Search label")};
+
 bool loadSettings(const fs::path& path, Settings& dest, bool importing)
 {
     try
@@ -110,19 +144,30 @@ bool loadSettings(const fs::path& path, Settings& dest, bool importing)
             return false;
         auto j = JsonObject::Parse(winrt::to_hstring(std::string_view(bytes, n)));
         auto version = j.GetNamedNumber(L"version");
-        if ((version != 1 && version != 2 && version != 3) || j.Size() > settingsSchema.size() + 6)
+        if ((version != 1 && version != 2 && version != 3 && version != 4) ||
+            j.Size() > settingsSchema.size() + 8)
             return false;
         Settings s;
         unsigned count = 1;
+        bool sawProfile = false;
         for (auto& o : settingsSchema)
             if (j.HasKey(o.key))
             {
                 double v = j.GetNamedNumber(o.key);
                 if (!std::isfinite(v) || v < o.lo || v > o.hi || floor(v) != v)
                     return false;
+                if (version <= 3 && o.field == &Settings::profile && v > 2)
+                    return false;
                 s.*o.field = int(v);
+                if (o.field == &Settings::profile)
+                    sawProfile = true;
                 ++count;
             }
+        if (version <= 3 && sawProfile)
+        {
+            // Map legacy 0..2 profiles (Ultra Lite, Balanced, Ultra Premium) into 0..3
+            s.profile = s.profile == 0 ? 0 : s.profile == 1 ? 2 : 3;
+        }
         if (j.HasKey(L"pins"))
         {
             auto a = j.GetNamedArray(L"pins");
@@ -144,26 +189,64 @@ bool loadSettings(const fs::path& path, Settings& dest, bool importing)
                 s.pins.push_back(id);
             }
         }
+        bool sawTiles = false;
         if (j.HasKey(L"tiles"))
         {
             ++count;
+            sawTiles = true;
             s.tiles.clear();
             auto a = j.GetNamedArray(L"tiles");
-            if (a.Size() > 9 || !a.Size())
+            if (a.Size() > 12 || !a.Size())
                 return false;
             for (unsigned i = 0; i < a.Size(); ++i)
             {
                 auto tileId = a.GetNumberAt(i);
-                if (tileId < 0 || tileId > 34 || tileId != floor(tileId) ||
+                if (tileId < 0 || tileId > 36 || tileId != floor(tileId) ||
                     std::find(s.tiles.begin(), s.tiles.end(), int(tileId)) != s.tiles.end())
                     return false;
                 s.tiles.push_back(int(tileId));
             }
         }
-        if(j.HasKey(L"wave")){
+        if (j.HasKey(L"modules"))
+        {
             ++count;
-            s.wave=j.GetNamedString(L"wave");
-            if(!s.wave.empty() && (!local(s.wave)||!lower(s.wave).ends_with(L".wav"))) return false;
+            s.modules.clear();
+            auto a = j.GetNamedArray(L"modules");
+            if (a.Size() > 12 || !a.Size())
+                return false;
+            for (unsigned i = 0; i < a.Size(); ++i)
+            {
+                auto obj = a.GetObjectAt(i);
+                if (obj.Size() != 2)
+                    return false;
+                double id = obj.GetNamedNumber(L"id");
+                double sp = obj.GetNamedNumber(L"span");
+                if (!std::isfinite(id) || id < 0 || id > 36 || floor(id) != id ||
+                    (sp != 1 && sp != 2 && sp != 4) ||
+                    std::any_of(s.modules.begin(), s.modules.end(),
+                                [&](const ControlModule& m) { return m.id == int(id); }))
+                    return false;
+                s.modules.push_back({int(id), int(sp)});
+            }
+            if (!sawTiles)
+            {
+                s.tiles.clear();
+                for (auto& m : s.modules)
+                    s.tiles.push_back(m.id);
+            }
+        }
+        else if (sawTiles)
+        {
+            s.modules.clear();
+            for (int tid : s.tiles)
+                s.modules.push_back({tid, (tid == 0 || tid == 1) ? 2 : 1});
+        }
+        if (j.HasKey(L"wave"))
+        {
+            ++count;
+            s.wave = j.GetNamedString(L"wave");
+            if (!s.wave.empty() && (!local(s.wave) || !lower(s.wave).ends_with(L".wav")))
+                return false;
         }
         if (j.HasKey(L"portable"))
         {
@@ -191,10 +274,14 @@ bool loadSettings(const fs::path& path, Settings& dest, bool importing)
         }
         if ((version == 1 && s.theme >= 12) || j.Size() != count)
             return false;
+        if (version <= 3 && s.sounds == 3 && !s.wave.empty())
+            s.sounds = 4;
         if (importing)
         {
             s.commands = 0;
-            s.wave=dest.wave; s.sounds=dest.sounds;
+            s.clipHistory = dest.clipHistory;
+            s.wave = dest.wave;
+            s.sounds = dest.sounds;
             s.privacy = dest.privacy;
             s.reserveSpace = dest.reserveSpace;
             s.pins = dest.pins;
@@ -209,16 +296,25 @@ bool loadSettings(const fs::path& path, Settings& dest, bool importing)
         return false;
     }
 }
+
 bool saveSettings(const fs::path& path, const Settings& s, bool backup)
 {
     try
     {
         JsonObject j;
-        j.SetNamedValue(L"version", JsonValue::CreateNumberValue(3));
-        JsonArray tiles, aliases;
+        j.SetNamedValue(L"version", JsonValue::CreateNumberValue(4));
+        JsonArray tiles, modules, aliases;
         for (auto id : s.tiles)
             tiles.Append(JsonValue::CreateNumberValue(id));
         j.SetNamedValue(L"tiles", tiles);
+        for (auto& m : s.modules)
+        {
+            JsonObject mo;
+            mo.SetNamedValue(L"id", JsonValue::CreateNumberValue(m.id));
+            mo.SetNamedValue(L"span", JsonValue::CreateNumberValue(m.span));
+            modules.Append(mo);
+        }
+        j.SetNamedValue(L"modules", modules);
         for (auto& [id, name] : s.aliases)
         {
             JsonObject a;
@@ -227,7 +323,7 @@ bool saveSettings(const fs::path& path, const Settings& s, bool backup)
             aliases.Append(a);
         }
         j.SetNamedValue(L"aliases", aliases);
-        j.SetNamedValue(L"wave",JsonValue::CreateStringValue(s.wave));
+        j.SetNamedValue(L"wave", JsonValue::CreateStringValue(s.wave));
         j.SetNamedValue(L"portable", JsonValue::CreateStringValue(s.portable));
         for (auto& o : settingsSchema)
             j.SetNamedValue(o.key, JsonValue::CreateNumberValue(s.*o.field));

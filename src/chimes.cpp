@@ -21,7 +21,8 @@ vector<BYTE> synth(int index,int theme,int volume){
     constexpr int pairs[][2]={{2,9},{9,2},{14,19},{7,14},{2,-3},{4,12},{12,4},{9,14},{0,7},{2,14},{16,12},{9,16}};
     if(index<0||index>=int(std::size(pairs))||volume<0||volume>100)return {};
     Header h;
-    int count=rate*(theme==2?39:32)/100;
+    int durationMs = theme==2 ? 39 : theme==3 ? 36 : 32;
+    int count=rate*durationMs/100;
     h.count=count*2;
     h.size=h.count+36;
     vector<BYTE> bytes(h.size+8);
@@ -29,10 +30,18 @@ vector<BYTE> synth(int index,int theme,int volume){
     for(int i=0;i<count;i++){
         double v=0;
         for(int j=0;j<2;j++){
-            double t=double(i)/rate-j*(theme==2?.079:.045);
+            double lag = theme==2 ? .079 : theme==3 ? .055 : .045;
+            double t=double(i)/rate-j*lag;
             if(t<0) continue;
-            double phase=6.283185307*t*(theme==2?261.626:392.)*exp2(pairs[index][j]/12.);
-            v+=(sin(phase)+.14*sin(phase*2.002))*(1-exp(-t*260))*exp(-t*(theme==2?15:21))*(j?.7:1.);
+            double baseHz = theme==2 ? 261.626 : theme==3 ? 523.251 : 392.;
+            double phase=6.283185307*t*baseHz*exp2(pairs[index][j]/12.);
+            if(theme==3){
+                // Crystal bell harmonic profile inspired by optical glass resonance
+                v+=(0.78*sin(phase)+0.22*sin(phase*2.756)+0.09*sin(phase*4.01))*
+                   (1-exp(-t*380))*exp(-t*19.5)*(j?.72:1.);
+            }else{
+                v+=(sin(phase)+.14*sin(phase*2.002))*(1-exp(-t*260))*exp(-t*(theme==2?15:21))*(j?.7:1.);
+            }
         }
         short sample=short(v*volume*94*std::min(1.,(count-i)/660.));
         memcpy(bytes.data()+44+i*2,&sample,2);
@@ -68,7 +77,7 @@ void playCue(int index,bool preview){
     if(app.testing||app.locked||app.quitting||!c.volume||index<0||index>=12||
        (!preview&&(!c.sounds||!(c.cues&(1<<index))||quietNow(index==FileTone?Transfer:index==RestoreTone?Workspace:index==Attached||index==Detached?System:Dock))))return;
     stopCues();
-    if(c.sounds==3){
+    if(c.sounds==4){
         if(!loadWave(c.wave,current,c.volume)){
             current.clear();
             if(preview)warn(app.fly,L"Local WAV unavailable. Select a new file.");
@@ -88,6 +97,6 @@ void chooseWave(HWND h){
     if(!loadWave(file,data,100))return warn(h,L"Choose a local PCM WAV up to two seconds, 16-bit mono or stereo, 8–48 kHz, standard 44-byte header.");
     auto old=app.cfg.wave;
     app.cfg.wave=file;
-    saveChoice(&Settings::sounds,3);
-    if(app.cfg.sounds!=3)app.cfg.wave=old;
+    saveChoice(&Settings::sounds,4);
+    if(app.cfg.sounds!=4)app.cfg.wave=old;
 }

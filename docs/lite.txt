@@ -1,23 +1,24 @@
-startup_to_bar_ms=149.990
-idle private_ws_KiB=4012 private_commit_KiB=6728 total_ws_KiB=27364 free_system_KiB=768496 GDI=56 USER=23
-idle_cpu_one_core_pct=0.000
-cold_open_ms=155.930
-apps=177 catalog_ms=593.974
-six_edits_ms=3.768
-typing_and_index_cpu_ms=62.500
-active_search private_ws_KiB=10088 private_commit_KiB=13856 total_ws_KiB=53008 free_system_KiB=991124 GDI=104 USER=53
-before_cycles private_ws_KiB=10088 private_commit_KiB=13856 total_ws_KiB=53036 free_system_KiB=988660 GDI=100 USER=49
-warm_n=25 median_ms=21.244 p95_ms=23.888
-after_cycles private_ws_KiB=10092 private_commit_KiB=13856 total_ws_KiB=53040 free_system_KiB=941520 GDI=100 USER=51
+startup_to_bar_ms=213.060
+menubar visible=1 w=1920 h=29 glass=0
+idle private_ws_KiB=6628 private_commit_KiB=12348 total_ws_KiB=38648 free_system_KiB=1085056 GDI=59 USER=27
+idle_cpu_one_core_pct=0.312
+cold_open_ms=155.922
+apps=177 catalog_ms=591.575
+six_edits_ms=3.953
+typing_and_index_cpu_ms=93.750
+active_search private_ws_KiB=12416 private_commit_KiB=19024 total_ws_KiB=62860 free_system_KiB=1109348 GDI=107 USER=55
+before_cycles private_ws_KiB=12420 private_commit_KiB=19024 total_ws_KiB=62896 free_system_KiB=1101916 GDI=103 USER=51
+warm_n=25 median_ms=17.319 p95_ms=20.703
+after_cycles private_ws_KiB=12432 private_commit_KiB=19024 total_ws_KiB=62908 free_system_KiB=1100640 GDI=103 USER=53
 endpoint_available=1 mic_available=1 brightness_available=1 wifi_read=1 bluetooth_read=1 network_read=1 battery_read=1
-control_center private_ws_KiB=10892 private_commit_KiB=15216 total_ws_KiB=61752 free_system_KiB=910256 GDI=103 USER=51
+control_center private_ws_KiB=13588 private_commit_KiB=20568 total_ws_KiB=72808 free_system_KiB=1110948 GDI=106 USER=54
 passive_island=ok
 studio visible=1 iconic=0 foreground=1
 studio_themes=15 cancel=ok
 edges=4 collapse=ok
-health private_ws_KiB=15160 private_commit_KiB=19900 total_ws_KiB=68624 free_system_KiB=924616 GDI=125 USER=60
+health private_ws_KiB=17116 private_commit_KiB=23616 total_ws_KiB=78808 free_system_KiB=1062036 GDI=128 USER=63
 hub_pages=8 closed=ok
-after_tools private_ws_KiB=15160 private_commit_KiB=19900 total_ws_KiB=68632 free_system_KiB=916204 GDI=123 USER=58
-peak_ws_KiB=68636
-gpu_idle no matching counter instance
-system_free_KiB_before=831300 after=929836
+after_tools private_ws_KiB=17176 private_commit_KiB=23676 total_ws_KiB=78876 free_system_KiB=1060940 GDI=126 USER=61
+peak_ws_KiB=79268
+gpu_idle dedicated_bytes=225280 shared_bytes=20480
+system_free_KiB_before=1061780 after=1071200

@@ -1,6 +1,8 @@
 #include "experience.h"
 #include "devices.h"
 #include "hub.h"
+#include "glass.h"
+#include "notch.h"
 #include <fstream>
 namespace hub
 {
@@ -114,8 +116,8 @@ int integration(const wstring& arg)
     app.main = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, module(), nullptr);
     if(arg==L"--experience"){
         for(int i=0;i<12;i++){
-            auto a=synth(i,1,100),b=synth(i,2,100);
-            REQUIRE(a.size()>20000&&a.size()<40000&&a!=b);
+            auto a=synth(i,1,100),b=synth(i,2,100),c=synth(i,3,100);
+            REQUIRE(a.size()>20000&&a.size()<40000&&a!=b&&a!=c&&b!=c&&c.size()>20000&&c.size()<40000);
             auto wav=dir/L"test.wav";
             std::ofstream(wav,std::ios::binary).write(reinterpret_cast<char*>(a.data()),a.size());
             vector<BYTE> read;
@@ -140,7 +142,23 @@ int integration(const wstring& arg)
         for(int mode=Wifi;mode<=Rules;mode++){
             showDetail(mode);pump(60);REQUIRE(app.fly&&IsWindowVisible(app.fly));
         }
+        app.cfg.menuBar = 1;
+        app.cfg.notch = 1;
+        syncMenuBars();
+        syncNotches();
+        pump(60);
+        REQUIRE(!app.menuBars.empty() && IsWindowVisible(app.menuBars.front()));
+        REQUIRE(primaryNotchHandle() && IsWindowVisible(primaryNotchHandle()));
+        notchSetMode(NotchMode::Expanded);
+        pump(80);
+        REQUIRE(notchMode() == NotchMode::Expanded);
+        notchSetMode(NotchMode::Compact);
+        pump(60);
+        clearNotches();
+        clearMenuBars();
+        REQUIRE(!primaryNotchHandle() && app.menuBars.empty());
         DestroyWindow(app.fly);DestroyWindow(app.main);
+        glassShutdownThread();
         REQUIRE(!fs::exists(testConfig));fs::remove(dir);
         RoUninitialize();return 0;
     }
@@ -186,6 +204,7 @@ int integration(const wstring& arg)
     fs::remove(testConfig.wstring() + L".bak");
     fs::remove(dir);
     DestroyWindow(app.main);
+    glassShutdownThread();
     RoUninitialize();
     return 0;
 }

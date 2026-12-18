@@ -95,9 +95,9 @@ LRESULT CALLBACK menuProc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 } // namespace
-int Menu::show(HWND owner)
+int Menu::show(HWND owner, POINT* anchor)
 {
-    auto pos = cursor();
+    auto pos = anchor ? *anchor : cursor();
     int n = GetMenuItemCount(h);
     if (n <= 0 || app.popup)
         return 0;
@@ -137,8 +137,10 @@ int Menu::show(HWND owner)
         return fallback();
     }
     app.popup = window;
-    SetWindowPos(window, HWND_TOPMOST, std::clamp<int>(pos.x - 12, r.left, r.right - w),
-                 std::clamp<int>(pos.y - ht, r.top, r.bottom - ht), w, ht, SWP_NOACTIVATE);
+    int yPos = (anchor || pos.y < r.top + ht + 16) ? std::clamp<int>(pos.y + 4, r.top, r.bottom - ht)
+                                                 : std::clamp<int>(pos.y - ht, r.top, r.bottom - ht);
+    SetWindowPos(window, HWND_TOPMOST, std::clamp<int>(pos.x - (anchor ? 0 : 12), r.left, r.right - w),
+                 yPos, w, ht, SWP_NOACTIVATE);
     shape(window, scale(14, dpi), 100);
     reveal(window);
     SetFocus(window);
@@ -165,6 +167,7 @@ int Menu::show(HWND owner)
         DispatchMessageW(&msg);
     }
     app.popup = nullptr;
+    glassReleaseTransient(window);
     if (owner == app.panel && IsWindow(owner))
         SetFocus(FindWindowExW(owner, nullptr, L"Edit", nullptr));
     return p.result;

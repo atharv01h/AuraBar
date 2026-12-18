@@ -6,7 +6,9 @@
 #include <chrono>
 #include <iomanip>
 #include "capture.h"
+#include "glass.h"
 #include "hub.h"
+#include "notch.h"
 using Clock = std::chrono::steady_clock;
 namespace
 {
@@ -62,7 +64,8 @@ int benchmark(bool ultra)
 {
     testConfig = binary().parent_path() / L"benchmark-settings.json";
     std::ofstream out(binary().parent_path() / (ultra                  ? "lite.txt"
-                                                : app.cfg.profile == 2 ? "premium.txt"
+                                                : app.cfg.profile >= 3 ? "premium.txt"
+                                                : app.cfg.profile == 1 ? "perf.txt"
                                                                        : "balanced.txt"));
     out << std::fixed << std::setprecision(3);
     if (app.bars.empty())
@@ -75,6 +78,39 @@ int benchmark(bool ultra)
     out << "startup_to_bar_ms=" << (ticks(now) - ticks(c)) / 10000. << std::endl;
     pump(1500);
     capture(app.bars[0]->h, L"bar.bmp");
+    if (!app.menuBars.empty())
+    {
+        RECT mr = bounds(app.menuBars[0]);
+        out << "menubar visible=" << IsWindowVisible(app.menuBars[0]) << " w=" << width(mr)
+            << " h=" << height(mr) << " glass=" << glassIsAttached(app.menuBars[0]) << std::endl;
+        capture(app.menuBars[0], L"menubar.bmp");
+    }
+    if (HWND nh = primaryNotchHandle())
+    {
+        capture(nh, L"notch_compact.bmp");
+        notchSetMode(NotchMode::Expanded);
+        pump(260);
+        capture(nh, L"notch_expanded.bmp");
+        if (GetEnvironmentVariableW(L"AURABAR_CAPTURE", nullptr, 0))
+        {
+            int ndpi = GetDpiForWindow(nh);
+            auto tap = [&](int xDip, const wchar_t* file) {
+                LPARAM lp = MAKELPARAM(scale(xDip, ndpi), scale(22, ndpi));
+                SendMessageW(nh, WM_LBUTTONUP, 0, lp);
+                pump(120);
+                capture(nh, file);
+            };
+            tap(97, L"notch_focus.bmp");
+            tap(151, L"notch_vault.bmp");
+            tap(205, L"notch_clips.bmp");
+            tap(263, L"notch_system.bmp");
+            tap(321, L"notch_alerts.bmp");
+            SendMessageW(nh, WM_LBUTTONUP, 0, MAKELPARAM(scale(43, ndpi), scale(22, ndpi)));
+            pump(60);
+        }
+        notchSetMode(NotchMode::Compact);
+        pump(220);
+    }
     if(!ultra && motionEnabled()){
         auto dock=app.bars.front().get();
         auto it=std::find_if(dock->slots.begin(),dock->slots.end(),[](auto& a){return a.type==Cell::App;});
@@ -211,7 +247,9 @@ int benchmark(bool ultra)
     app.cfg.theme = 3;
     app.cfg.layout = 5;
     apply();
-    pump(250);
+    for (auto& b : app.bars)
+        UpdateWindow(b->h);
+    pump(280);
     capture(app.bars.front()->h, L"light.bmp");
     showPanel(false);
     pump(250);
@@ -238,10 +276,14 @@ int benchmark(bool ultra)
     }
     if(GetEnvironmentVariableW(L"AURABAR_CAPTURE",nullptr,0)){
         auto list=GetDlgItem(app.studio,90);
-        for(int page:{9,10}){
+        for(int page:{9,10,1,15,16}){
             SendMessageW(list,LB_SETCURSEL,page,0);
             SendMessageW(app.studio,WM_COMMAND,MAKEWPARAM(90,LBN_SELCHANGE),LPARAM(list));pump(120);
-            capture(app.studio,page==9?L"motion.bmp":L"tray.bmp");
+            capture(app.studio, page == 9 ? L"motion.bmp"
+                                : page == 10 ? L"tray.bmp"
+                                : page == 1 ? L"studio_glass.bmp"
+                                : page == 15 ? L"studio_menubar.bmp"
+                                             : L"studio_notch.bmp");
         }
     }
     auto studioNav = GetDlgItem(app.studio, 90);

@@ -1,6 +1,10 @@
 #include "experience.h"
 #include "search.h"
 #include "hub.h"
+#include "glass.h"
+#include "notch.h"
+#include "clip.h"
+#include "telemetry.h"
 #include <wtsapi32.h>
 #include "devices.h"
 void readNetwork();
@@ -15,7 +19,7 @@ int integration(const wstring&);
 int watch(DWORD);
 int benchmark(bool);
 std::optional<unsigned> wallpaper();
-std::optional<unsigned> wallpaperColor;
+extern std::optional<unsigned> wallpaperColor;
 namespace
 {
 ULONG cookie = 0;
@@ -35,6 +39,8 @@ void powerUpdate(bool notify)
         wstring heading = b.charging ? L"Charging" : source ? L"Plugged in" : L"On battery";
         if (app.cfg.island)
             islandNotice(heading.c_str());
+        else if (app.cfg.notch && (app.cfg.notchFeatures & NotchPower) && primaryNotchHandle())
+            notchNotifyBattery(b.percent, b.charging, b.acOnline, b.low, b.critical);
         else if (!app.fly)
             showOsd(b.charging ? L"\uE83E" : L"\uEBA0",
                     heading + (b.present ? L" · " + to_wstring(b.percent) + L"%" : L""),
@@ -47,6 +53,9 @@ void powerUpdate(bool notify)
     }
     if (changed && app.fly)
         redraw(app.fly);
+    if (!notify && app.cfg.notch && (app.cfg.notchFeatures & NotchPower) && primaryNotchHandle() &&
+        (b.low || b.critical))
+        notchNotifyBattery(b.percent, b.charging, b.acOnline, b.low, b.critical);
     lastPower = source;
     lastCharging = chg;
 }
@@ -96,6 +105,8 @@ void clockTick()
                  nullptr);
     for (auto& b : app.bars)
         redraw(b->h);
+    redrawMenuBars();
+    redrawNotches();
 }
 LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -108,6 +119,12 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     switch (msg)
     {
+    case WM_CLIPBOARDUPDATE:
+        clipOnUpdate();
+        return 0;
+    case WM_APP + 96:
+        notchRefreshPrivacy();
+        return 0;
     case WM_APP + 95:
         refreshNotifications(false);
         return 0;
@@ -150,15 +167,44 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (previous != networkIcon())
             islandNotice(L"Network changed");
         for (auto& b : app.bars)
+        {
             redraw(b->h);
+            if (b->pillRight)
+                redraw(b->pillRight);
+        }
+        redrawMenuBars();
         return 0;
     }
+    case WM_APP + 87:
+        if (deviceNotice(h, wp, lp))
+        {
+            if (app.fly)
+                redraw(app.fly);
+            for (auto& b : app.bars)
+                if (b->pillRight)
+                    redraw(b->pillRight);
+            redrawMenuBars();
+            redrawNotches();
+        }
+        return 0;
+    case WM_APP + 94:
+        pollAudio();
+        if (app.fly)
+            redraw(app.fly);
+        for (auto& b : app.bars)
+            if (b->pillRight)
+                redraw(b->pillRight);
+        redrawMenuBars();
+        redrawNotches();
+        return 0;
     case WM_POWERBROADCAST:
         if (wp == PBT_APMPOWERSTATUSCHANGE || wp == PBT_POWERSETTINGCHANGE)
         {
             powerUpdate(true);
             for (auto& b : app.bars)
                 redraw(b->h);
+            redrawMenuBars();
+            redrawNotches();
             if (app.fly)
                 redraw(app.fly);
         }
@@ -207,7 +253,12 @@ LRESULT CALLBACK coreProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_DEVICECHANGE:
-        if(wp==0x8000||wp==0x8004)pushEvent(System,wp==0x8000?L"Device connected":L"Device removed",L"Windows reported a hardware change.",wp==0x8000?Attached:Detached);
+        if (wp == 0x8000 || wp == 0x8004)
+        {
+            pushEvent(System, wp == 0x8000 ? L"Device connected" : L"Device removed",
+                      L"Windows reported a hardware change.", wp == 0x8000 ? Attached : Detached);
+            notchNotifyDevice(wp == 0x8000 ? L"Device Connected" : L"Device Removed", L"Hardware change");
+        }
         return TRUE;
     case WM_TIMER:
         if(wp==89){checkTimers();return 0;}
@@ -286,6 +337,8 @@ void clearBars()
         DestroyWindow(b->h);
     }
     app.bars.clear();
+    clearMenuBars();
+    clearNotches();
 }
 void observeApps()
 {
@@ -337,6 +390,8 @@ void monitors()
     syncTheme();
     clearBars();
     EnumDisplayMonitors(nullptr, nullptr, display, 0);
+    syncMenuBars();
+    syncNotches();
     for (auto& b : app.bars)
         updateEdge(*b);
     refresh();
@@ -360,6 +415,8 @@ void apply()
     updateStats();
     if (s.cpu || s.network || s.ram || s.battery)
         SetTimer(app.main, timerStats, lite() ? 6000 : 2500, nullptr);
+    startAmbientDevices(app.main);
+    clipSyncListener(app.main);
     monitors();
     clockTick();
 }
@@ -375,7 +432,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR raw, int)
 #endif
     if (arg.starts_with(L"--watch "))
         return watch(wcstoul(arg.c_str() + 8, nullptr, 10));
-    app.testing = arg == L"--benchmark-premium" || arg == L"--benchmark" || arg == L"--benchmark-lite";
+    app.testing = arg == L"--benchmark-premium" || arg == L"--benchmark" || arg == L"--benchmark-lite" ||
+                  arg == L"--benchmark-perf";
     HANDLE mutex = nullptr;
     if (!app.testing)
     {
@@ -441,9 +499,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR raw, int)
             startNotifications(app.main);
     }
     if (app.testing)
+    {
         startPowerNotifications(app.main);
+        powerUpdate(false);
+    }
     if (arg == L"--benchmark-premium")
-        app.cfg.profile = 2;
+        app.cfg.profile = 3;
+    if (arg == L"--benchmark-perf")
+        app.cfg.profile = 1;
     if (arg == L"--benchmark-lite")
         app.cfg.profile = 0;
     startEvents();
@@ -466,6 +529,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR raw, int)
         }
     }
     app.quitting = true;
+    restoreGammaRamp();
+    clipSyncListener(nullptr);
     restore();
     stopNotifications();
     stopPowerNotifications();
@@ -483,6 +548,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR raw, int)
     hub::shutdown();
     searchStop();
     clearBars();
+    notchShutdownWatchers();
+    shutdownTelemetry();
+    closeDevices(true);
     if (!app.testing)
     {
         WTSUnRegisterSessionNotification(app.main);
@@ -491,6 +559,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR raw, int)
         UnregisterHotKey(app.main, 3);
     }
     DestroyWindow(app.main);
+    glassShutdownThread();
     if (mutex)
         CloseHandle(mutex);
     OleUninitialize();

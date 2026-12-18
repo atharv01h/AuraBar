@@ -2,6 +2,7 @@
 
 #include "app.h"
 #include "hub.h"
+#include "notch.h"
 #include <appmodel.h>
 #include <propkey.h>
 #include <propvarutil.h>
@@ -187,6 +188,22 @@ Icon itemIcon(const Item& item)
     }
     return app.icons[item.id] = result;
 }
+Icon itemThumbnail(const Item& item)
+{
+    if (item.kind != Kind::File && item.kind != Kind::Folder && item.kind != Kind::Exe)
+        return {};
+    auto path = item.kind == Kind::Exe ? item.id.substr(4) : item.id;
+    if (!local(path))
+        return {};
+    ComPtr<IShellItemImageFactory> factory;
+    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory))))
+    {
+        HBITMAP bmp = nullptr;
+        if (SUCCEEDED(factory->GetImage(SIZE{144, 144}, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &bmp)))
+            return iconFromBitmap(bmp);
+    }
+    return {};
+}
 void startEvents()
 {
     for (DWORD e : {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND,
@@ -271,6 +288,8 @@ void refresh()
     app.active = h;
     DWORD pid = 0;
     GetWindowThreadProcessId(h, &pid);
+    if (h && pid != GetCurrentProcessId() && !(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
+        app.activeExternal = (h == GetShellWindow()) ? nullptr : h;
     auto r = bounds(h);
     for (auto& b : app.bars)
     {
@@ -281,6 +300,10 @@ void refresh()
         b->suppressed = app.locked || full;
         b->layout();
     }
+    suppressMenuBars(h, app.locked);
+    redrawMenuBars();
+    suppressNotches(h, app.locked);
+    redrawNotches();
 }
 void pin(const Item& item)
 {

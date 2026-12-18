@@ -20,7 +20,7 @@ struct Query
 {
     Scope scope;
     wstring text;
-    bool explicitFilter = false, extension = false;
+    bool explicitFilter = false, extension = false, clipOnly = false;
     bool useIndex(const Settings&) const;
 };
 Query parseQuery(wstring, Scope);

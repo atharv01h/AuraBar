@@ -59,6 +59,17 @@ void finishJob();
 void stopJob();
 void restorePending();
 void change(int Settings::*, int);
+struct ShelfEntry
+{
+    wstring data;
+    bool path = false;
+    bool pin = false;
+    ULONGLONG when = 0;
+};
+vector<ShelfEntry> shelfSnapshot();
+void shelfOpenAt(size_t index);
+void shelfRemoveAt(size_t index);
+void shelfDragAt(size_t index);
 void loadShelf();
 void clearSession();
 void stopHealth();

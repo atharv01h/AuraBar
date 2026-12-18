@@ -1,0 +1,17 @@
+# AuraBar 3.0 — Next-Generation Liquid Glass Transformation Plan
+
+Created by Atharv Hatwar
+
+## 1. Continuation & Audit Findings
+- Verified clean baseline (`20/20` CTest passing, `0` build warnings on MSVC x64 Release).
+- Existing strengths preserved: WinEvent tracking (`windows.cpp`), shell catalog + ADO index + strict app-first ranker (`providers.cpp`, `index.cpp`, `rank.cpp`, `intent.cpp`), DPAPI shelf/workspace persistence (`shelf.cpp`), WLAN/BLE/IOCTL battery/MMDevice backends (`wireless.cpp`, `power.cpp`, `audio.cpp`, `mixer.cpp`), `UserNotificationListener` (`activity.cpp`), guarded auto-hide recovery (`recovery.cpp`), and per-user Inno installer.
+- Key gaps addressed in this transformation:
+  1. **True Optical Liquid Glass (`AuraGlass Engine`)**: Replace flat `DWMSBT_NONE` matte gradients with real-time `Windows.UI.Composition` `HostBackdropBrush` (`GaussianBlur` + `ColorMatrix` + `ArithmeticComposite`) clipped cleanly by `CompositionRoundedRectangleGeometry` (zero outer corner bleed), layered beneath a shared `ID3D11Device` / `ID2D1DeviceContext` `CompositionDrawingSurface` computing GPU `D2D1DisplacementMap` lens bezel refraction over monitor-matched wallpaper tiles, Fresnel bevel specular highlights, cursor-reactive sheen, soft drop elevation, and automatic WCAG contrast ink adjustment across 8 glass modes.
+  2. **Centralized Spring Physics & Audio Engine**: Frame-rate-independent (60–144 Hz) interruptible, velocity-preserving spring solver (`MotionClock` + `Spring` + `SpringRect`) with zero idle timers, plus Tahoe Glass harmonic sound theme.
+  3. **Top Menu Bar**: Adaptive translucent top bar per monitor with AuraBar menu, active app & action menus, Wi-Fi/Bluetooth/Volume/Charging-bolt Battery/Focus/Search/Control Center/Notification Center triggers, and AuraNotch integration.
+  4. **AuraNotch**: Fluid spring-morphing top-center assistant (compact pill, live peek, expanded dashboard) with SMTC media + artwork + live `IAudioMeterInformation` equalizer + controls, charging animation & low-battery warnings, volume/brightness/Bluetooth OSD, countdown/stopwatch, calendar reminder, AuraDrop/Downloads progress, mic/camera privacy indicators (`IAudioSessionManager2` + `ConsentStore`), drag-and-drop tray, CPU/RAM telemetry, and clipboard shortcut.
+  5. **Floating Dock Physics**: Neighbor-displacing Gaussian cursor magnification, drag-to-reorder ghost indicator, launch bounce, running/multi-window indicators, recent apps, folder shortcuts, DWM thumbnail previews, intelligent auto-hide, and fullscreen suppression.
+  6. **Modular Control Center & Notification Center**: Add/remove/resize/reorder modules, real `NetworkOperatorTetheringManager` Mobile Hotspot, per-monitor WMI + DDC/CI brightness sliders, display specs/rotation, reversible warm display filter + honest Windows Night Light link, inline Calculator/Timer/Screen Capture/opt-in Clipboard History, and grouped Notification Center with explicit permission request + widgets.
+  7. **Universal Search & Unified System**: Right-hand live Spotlight preview inspector, opt-in `clip:` search, expanded settings discovery, and unified AuraGlass styling across Studio, Command Center, Context Menus, Tooltips, and Dialogs.
+  8. **4 Hardware-Recommended Quality Profiles**: `Battery Saver`, `Performance`, `Balanced`, `Ultra` with auto-recommendation, accessibility overrides (`reducedMotion`, `reducedTransparency`, `highContrast`), and full benchmark/CTest/visual verification on Ryzen 5 4600H + GTX 1650 + 8 GB RAM.
+

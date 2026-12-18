@@ -20,10 +20,11 @@ void capture(HWND h, const wchar_t* name)
     void* bits = nullptr;
     auto bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     auto old = SelectObject(mem, bmp);
-    if (bits && BitBlt(mem, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY))
+    if (bits)
     {
-        if (h == app.studio || h == app.panel)
-            PrintWindow(h, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+        bool printed = PrintWindow(h, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != FALSE;
+        if (!printed)
+            BitBlt(mem, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
         GdiFlush();
         DWORD n = r.right * r.bottom * 4;
         BITMAPFILEHEADER f{};

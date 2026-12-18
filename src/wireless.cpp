@@ -1,11 +1,18 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <ras.h>
 #include "experience.h"
 #include "devices.h"
+#include "telemetry.h"
 #include <wlanapi.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Networking.Connectivity.h>
+#include <winrt/Windows.Networking.NetworkOperators.h>
 namespace {
 using namespace winrt::Windows::Devices::Enumeration;
 using namespace winrt::Windows::Devices::Bluetooth;
@@ -387,6 +394,28 @@ void wirelessAction(HWND h,int mode,int id){
     if(busy)return;
     if(id==1103||id==1104){wirelessScroll(id==1103?-1:1);return;}
     if(id==1105&&!app.testing){DestroyWindow(h);keys(VK_LWIN,'K');return;}
+    if(id>=1400&&id<1500&&!app.testing){DestroyWindow(h);keys(VK_LWIN,'K');return;}
+    if(id==1110){toggleHotspot(h);return;}
+    if (id == 1112 && !app.testing)
+    {
+        auto vpns = listVpnConnections();
+        if (vpns.empty())
+            openItem(app.main, Item(L"VPN", L"ms-settings:network-vpn", L"Settings", Kind::Setting));
+        else if (vpns.size() == 1)
+            connectVpn(h, vpns[0].name, vpns[0].connected);
+        else
+        {
+            Menu m;
+            for (size_t vi = 0; vi < vpns.size(); ++vi)
+                m.add(UINT(vi + 1), safeMenu(vpns[vi].name), vpns[vi].connected);
+            app.menu = true;
+            int pick = m.show(h);
+            app.menu = false;
+            if (pick > 0 && size_t(pick) <= vpns.size())
+                connectVpn(h, vpns[pick - 1].name, vpns[pick - 1].connected);
+        }
+        return;
+    }
     if(id>=1200&&id<1400&&id%100<int(rows.size())){
         auto a=rows[id%100];
         if(mode==Wifi)connect(h,a,id>=1300);
@@ -402,17 +431,213 @@ void wirelessPaint(Surface& d,int mode){
     d.button(1102,104,76,w-232,36,wifi?L"Auto-join new networks":nearby?L"Nearby devices":L"Paired devices",wifi?automatic:nearby,false,12);
     d.button(1101,w-120,76,100,36,(busy||(!wifi&&nearby&&watchPending>0))?L"Scanning…":L"Refresh");
     d.label(23,118,w-46,31,scanState,13,d.muted);
-    if(!busy)for(int i=rowOffset;i<std::min(int(rows.size()),rowOffset+5);i++){
-        auto& a=rows[i];int y=155+(i-rowOffset)*64;
-        d.card(20,y,w-40,57,a.connected?d.fill:d.tile);
-        d.glyph(24,y+10,36,a.glyph.c_str(),18,a.connected?d.tone(0):d.muted);
-        d.label(64,y+5,w-(wifi&&a.saved?236:195),24,a.name,14,d.c.fg,true);
-        d.label(64,y+29,w-175,22,a.desc,11,d.muted);
-        d.button(1200+i,w-(wifi&&a.saved?164:121),y+11,93,35,wifi?(a.connected?L"Disconnect":L"Connect"):(a.saved?L"Unpair":L"Pair"),false,false,12);
-        if(wifi&&a.saved)d.button(1300+i,w-65,y+11,34,35,L"\uE74D",false,true);
+    if (!busy)
+        for (int i = rowOffset; i < std::min(int(rows.size()), rowOffset + 5); i++)
+        {
+            auto& a = rows[i];
+            int y = 155 + (i - rowOffset) * 62;
+            d.card(20, y, w - 40, 56, a.connected ? blend(d.tile, d.mat.violetGlow, 22) : d.tile, 15,
+                   a.connected);
+            d.glyph(24, y + 10, 36, a.glyph.c_str(), 18, a.connected ? 0x34d399 : d.muted);
+            d.label(64, y + 5, w - (wifi && a.saved ? 236 : 195), 24, a.name, 14, d.c.fg, true);
+            d.label(64, y + 29, w - 175, 20, a.desc, 11, a.connected ? 0x34d399 : d.muted);
+            d.button(1200 + i, w - (wifi && a.saved ? 164 : 121), y + 11, 93, 34,
+                     wifi ? (a.connected ? L"Disconnect" : L"Connect") : (a.saved ? L"Unpair" : L"Pair"),
+                     !a.connected && wifi, false, 12);
+            if (wifi && a.saved)
+                d.button(1300 + i, w - 65, y + 11, 34, 34, L"\uE74D", false, true);
+            if (!wifi && a.saved && !a.connected)
+                d.button(1400 + i, w - 162, y + 11, 36, 34, L"\uE7F6", false, true, 13);
+        }
+    if (wifi)
+    {
+        auto details = activeWifiDetails();
+        auto tel = readTelemetry(false);
+        auto hs = queryHotspot();
+        auto vpns = listVpnConnections();
+        wchar_t netLine[160]{};
+        swprintf_s(netLine, L"%s  ·  ↓%.1f ↑%.1f Mbps",
+                   details.empty() ? L"Network ready" : details.c_str(), tel.downMbps, tel.upMbps);
+        d.label(23, 466, w - 46, 20, netLine, 11, d.muted);
+        int bw = (w - 56 - 94) / 3;
+        d.button(1110, 20, 494, bw, 39, hs.active ? L"Hotspot: On" : L"Hotspot", hs.active, false, 11);
+        d.button(1112, 26 + bw, 494, bw, 39,
+                 vpns.empty() ? L"VPN  ↗" : (vpns[0].connected ? L"VPN: On" : L"VPN"),
+                 !vpns.empty() && vpns[0].connected, false, 11);
+        d.button(40, 32 + 2 * bw, 494, bw, 39, L"Properties  ↗", false, false, 11);
+        if (rowOffset)
+            d.button(1103, w - 108, 494, 40, 39, L"\uE70E", false, true);
+        if (rowOffset + 5 < int(rows.size()))
+            d.button(1104, w - 62, 494, 40, 39, L"\uE70D", false, true);
     }
-    d.button(wifi?40:41,20,494,wifi?w-157:(w-165)/2,39,wifi?L"Wi-Fi settings  ↗":L"Bluetooth  ↗",false,false,12);
-    if(!wifi)d.button(1105,20+(w-165)/2+8,494,(w-165)/2,39,L"Audio / Cast (Win+K)",false,false,12);
-    if(rowOffset)d.button(1103,w-119,494,43,39,L"\uE70E",false,true);
-    if(rowOffset+5<int(rows.size()))d.button(1104,w-66,494,43,39,L"\uE70D",false,true);
+    else
+    {
+        d.button(41, 20, 494, (w - 165) / 2, 39, L"Bluetooth  ↗", false, false, 12);
+        d.button(1105, 20 + (w - 165) / 2 + 8, 494, (w - 165) / 2, 39, L"Audio / Cast (Win+K)", false, false, 12);
+        if (rowOffset)
+            d.button(1103, w - 119, 494, 43, 39, L"\uE70E", false, true);
+        if (rowOffset + 5 < int(rows.size()))
+            d.button(1104, w - 66, 494, 43, 39, L"\uE70D", false, true);
+    }
+}
+
+vector<VpnEntry> listVpnConnections()
+{
+    vector<VpnEntry> out;
+    if (app.testing)
+        return out;
+    auto ras = LoadLibraryExW(L"rasapi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!ras)
+        return out;
+    using EnumEntriesFn = DWORD(WINAPI*)(LPCWSTR, LPCWSTR, LPRASENTRYNAMEW, LPDWORD, LPDWORD);
+    using EnumConnsFn = DWORD(WINAPI*)(LPRASCONNW, LPDWORD, LPDWORD);
+    auto enumEntries = reinterpret_cast<EnumEntriesFn>(GetProcAddress(ras, "RasEnumEntriesW"));
+    auto enumConns = reinterpret_cast<EnumConnsFn>(GetProcAddress(ras, "RasEnumConnectionsW"));
+    vector<wstring> activeNames;
+    if (enumConns)
+    {
+        DWORD cb = sizeof(RASCONNW) * 16, cnt = 0;
+        vector<RASCONNW> conns(16);
+        conns[0].dwSize = sizeof(RASCONNW);
+        if (enumConns(conns.data(), &cb, &cnt) == 0)
+            for (DWORD i = 0; i < cnt && i < 16; ++i)
+                activeNames.push_back(conns[i].szEntryName);
+    }
+    if (enumEntries)
+    {
+        DWORD cb = sizeof(RASENTRYNAMEW) * 32, cnt = 0;
+        vector<RASENTRYNAMEW> entries(32);
+        entries[0].dwSize = sizeof(RASENTRYNAMEW);
+        if (enumEntries(nullptr, nullptr, entries.data(), &cb, &cnt) == 0)
+        {
+            for (DWORD i = 0; i < cnt && i < 32; ++i)
+            {
+                bool on = std::find(activeNames.begin(), activeNames.end(), entries[i].szEntryName) !=
+                          activeNames.end();
+                out.push_back({entries[i].szEntryName, on});
+            }
+        }
+    }
+    FreeLibrary(ras);
+    return out;
+}
+
+void connectVpn(HWND h, const wstring& name, bool disconnect)
+{
+    if (app.testing || name.empty())
+        return;
+    if (!confirm(h, (disconnect ? L"Disconnect VPN \"" : L"Connect VPN \"") + name + L"\"?"))
+        return;
+    wstring args = (disconnect ? L"-h \"" : L"-d \"") + name + L"\"";
+    ShellExecuteW(h, L"open", L"rasphone.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+HotspotStatus queryHotspot()
+{
+    HotspotStatus hs;
+    try
+    {
+        using namespace winrt::Windows::Networking::Connectivity;
+        using namespace winrt::Windows::Networking::NetworkOperators;
+        auto profile = NetworkInformation::GetInternetConnectionProfile();
+        if (!profile)
+        {
+            hs.detail = L"No internet profile";
+            return hs;
+        }
+        auto mgr = NetworkOperatorTetheringManager::CreateFromConnectionProfile(profile);
+        if (!mgr)
+        {
+            hs.detail = L"Unsupported adapter";
+            return hs;
+        }
+        hs.supported = true;
+        auto op = mgr.TetheringOperationalState();
+        hs.active = (op == TetheringOperationalState::On);
+        hs.clients = int(mgr.ClientCount());
+        hs.detail = hs.active ? (hs.clients > 0 ? to_wstring(hs.clients) + L" connected" : L"Sharing active")
+                              : L"Off";
+    }
+    catch (...)
+    {
+        hs.detail = L"Windows Settings ↗";
+    }
+    return hs;
+}
+
+namespace
+{
+winrt::fire_and_forget toggleHotspotAsync(HWND h)
+{
+    try
+    {
+        using namespace winrt::Windows::Networking::Connectivity;
+        using namespace winrt::Windows::Networking::NetworkOperators;
+        winrt::apartment_context ui;
+        auto profile = NetworkInformation::GetInternetConnectionProfile();
+        if (!profile)
+        {
+            warn(h, L"Mobile Hotspot requires an active Internet connection.");
+            co_return;
+        }
+        auto mgr = NetworkOperatorTetheringManager::CreateFromConnectionProfile(profile);
+        if (!mgr)
+        {
+            warn(h, L"Mobile Hotspot is unavailable on this network adapter.");
+            co_return;
+        }
+        bool on = mgr.TetheringOperationalState() == TetheringOperationalState::On;
+        auto res = on ? co_await mgr.StopTetheringAsync() : co_await mgr.StartTetheringAsync();
+        co_await ui;
+        if (res.Status() != TetheringOperationStatus::Success)
+        {
+            warn(h, L"Windows could not toggle Mobile Hotspot directly. Opening Mobile Hotspot settings.");
+            openItem(app.main, Item(L"Mobile Hotspot", L"ms-settings:network-mobilehotspot", L"Settings", Kind::Setting));
+        }
+        redraw(app.fly);
+    }
+    catch (...)
+    {
+        openItem(app.main, Item(L"Mobile Hotspot", L"ms-settings:network-mobilehotspot", L"Settings", Kind::Setting));
+    }
+}
+} // namespace
+
+void toggleHotspot(HWND h)
+{
+    if (app.testing)
+        return;
+    toggleHotspotAsync(h);
+}
+
+wstring activeWifiDetails()
+{
+    ULONG sz = 16384;
+    vector<BYTE> buf(sz);
+    auto* addrs = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data());
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                             nullptr, addrs, &sz) == ERROR_BUFFER_OVERFLOW)
+    {
+        buf.resize(sz);
+        addrs = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data());
+    }
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                             nullptr, addrs, &sz) != NO_ERROR)
+        return {};
+    for (auto* a = addrs; a; a = a->Next)
+    {
+        if (a->OperStatus != IfOperStatusUp || (a->IfType != IF_TYPE_IEEE80211 && a->IfType != IF_TYPE_ETHERNET_CSMACD))
+            continue;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next)
+        {
+            if (u->Address.lpSockaddr && u->Address.lpSockaddr->sa_family == AF_INET)
+            {
+                wchar_t ip[64]{};
+                auto* sin = reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr);
+                if (InetNtopW(AF_INET, &sin->sin_addr, ip, 64))
+                    return wstring(a->IfType == IF_TYPE_IEEE80211 ? L"Wi-Fi IP: " : L"IP: ") + ip;
+            }
+        }
+    }
+    return {};
 }

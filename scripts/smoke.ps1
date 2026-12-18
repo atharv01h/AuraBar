@@ -21,13 +21,13 @@ $opts='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS="" /DIR="'+$dir+'"'
 try{
  if($PreviousInstaller){
   Invoke-CheckedProcess $PreviousInstaller $opts
-  if(!(Test-Path $reg) -or ((Get-Item "$dir\AuraBar.exe").VersionInfo.FileVersion -notin '0.1.0','2.0.0','2.1.0')){throw 'Unexpected baseline'}
+  if(!(Test-Path $reg) -or ((Get-Item "$dir\AuraBar.exe").VersionInfo.FileVersion -notin '0.1.0','2.0.0','2.1.0','2.2.0')){throw 'Unexpected baseline'}
   'Previous version installed'
  }
  foreach($step in 'Install','Reinstall'){
   Invoke-CheckedProcess '.\dist\AuraBar-Setup-x64.exe' $opts
   if(!(Test-Path $reg) -or (Get-FileHash "$dir\AuraBar.exe").Hash -ne $hash){throw 'Installation mismatch'}
-  if((Get-Item "$dir\AuraBar.exe").VersionInfo.FileVersion -ne '2.2.0'){throw 'Unexpected installed version'}
+  if((Get-Item "$dir\AuraBar.exe").VersionInfo.FileVersion -ne '3.0.0'){throw 'Unexpected installed version'}
   "$step passed"
  }
 }finally{
